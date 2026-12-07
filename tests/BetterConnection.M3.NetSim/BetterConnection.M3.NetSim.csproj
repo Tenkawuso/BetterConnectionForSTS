@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>BetterConnection.M3.NetSim</AssemblyName>
+    <RootNamespace>BetterConnection.M3.NetSim</RootNamespace>
+  </PropertyGroup>
+</Project>

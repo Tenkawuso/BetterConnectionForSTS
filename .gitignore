@@ -1,0 +1,82 @@
+# .NET build and test outputs
+bin/
+obj/
+out/
+/artifacts/
+TestResults/
+*.binlog
+*.trx
+*.coverage
+*.coveragexml
+
+# Python smoke-test caches and environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+
+# Local settings and credentials
+*.local.props
+*.local.targets
+*.local.json
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.key
+*.pem
+*.pfx
+*.p12
+
+# Editor settings and temporary files
+.vs/
+.vscode/
+.idea/
+/.codex/
+*.user
+*.suo
+*.cache
+*.tmp
+*.swp
+Thumbs.db
+.DS_Store
+
+# Game copies, local test profiles, and runtime data
+/local-game/
+/mods/
+/appdata/
+/mod-data/
+/control/
+/runtime/
+/saves/
+data_sts2_windows_x86_64/
+*.save
+*.save.*
+*.log
+bookmark_*.json*
+ticket_*.json*
+outbox_*.json*
+host_checkpoint.json*
+pending_lan_seats/
+lan-display-name.txt
+
+# Local development notes
+/AGENTS.md
+/AGENT.md
+/agent.md
+/docs/internal/
+/docs/*.local.md
+
+# Game binaries and packaged artifacts
+*.dll
+*.exe
+*.pdb
+*.dmp
+*.pck
+*.nupkg
+*.snupkg
+*.zip
+*.7z
+*.tar.gz

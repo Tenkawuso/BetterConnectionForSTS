@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <AssemblyName>BetterConnection.GameAdapter</AssemblyName>
+    <RootNamespace>BetterConnection.GameAdapter</RootNamespace>
+  </PropertyGroup>
+
+  <Target Name="ValidateSts2GameDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(HasSts2Assemblies)' != 'true'"
+           Text="Could not locate sts2.dll at '$(Sts2DataDir)'. Pass -p:Sts2GameDir=&quot;&lt;Slay the Spire 2 install directory&gt;&quot;." />
+  </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Session\BetterConnection.Session.csproj" />
+    <ProjectReference Include="..\Transport\BetterConnection.Transport.csproj" />
+    <ProjectReference Include="..\Persistence\BetterConnection.Persistence.csproj" />
+    <ProjectReference Include="..\Party\BetterConnection.Party.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(HasSts2Assemblies)' == 'true'">
+    <!-- Reference managed .NET 9 BCL shipped with STS2 without copying any game binaries -->
+    <Reference Include="$(Sts2DataDir)\System.*.dll" Exclude="$(Sts2DataDir)\System.IO.Compression.Native.dll" Private="false" />
+    <Reference Include="$(Sts2DataDir)\Microsoft.*.dll" Exclude="$(Sts2DataDir)\Microsoft.DiaSymReader.Native.*.dll" Private="false" />
+    <Reference Include="$(Sts2DataDir)\netstandard.dll" Private="false" />
+    <Reference Include="$(Sts2DataDir)\mscorlib.dll" Private="false" />
+    <Reference Include="$(Sts2DataDir)\sts2.dll" Private="false" />
+    <Reference Include="$(Sts2DataDir)\0Harmony.dll" Private="false" />
+    <Reference Include="$(Sts2DataDir)\GodotSharp.dll" Private="false" />
+    <Reference Include="$(Sts2DataDir)\Steamworks.NET.dll" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="mod_manifest.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+</Project>

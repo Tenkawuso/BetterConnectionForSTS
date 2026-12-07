@@ -1,0 +1,21 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+
+    <!-- Local game install location passed as build parameter (-p:Sts2GameDir=... or -p:GameDir=...) -->
+    <Sts2GameDir Condition="'$(Sts2GameDir)' == '' and '$(GameDir)' != ''">$(GameDir)</Sts2GameDir>
+    <Sts2GameDir Condition="'$(Sts2GameDir)' == '' and '$(STS2_GAME_DIR)' != ''">$(STS2_GAME_DIR)</Sts2GameDir>
+    <Sts2GameDir Condition="'$(Sts2GameDir)' == ''">D:\SteamLibrary\steamapps\common\Slay the Spire 2</Sts2GameDir>
+    <Sts2DataDir>$(Sts2GameDir)\data_sts2_windows_x86_64</Sts2DataDir>
+    <HasSts2Assemblies Condition="Exists('$(Sts2DataDir)\sts2.dll')">true</HasSts2Assemblies>
+    <HasSts2Assemblies Condition="'$(HasSts2Assemblies)' == ''">false</HasSts2Assemblies>
+
+    <!-- Expected baseline build from README.md -->
+    <ExpectedSts2Version>v0.114.0</ExpectedSts2Version>
+    <ExpectedSts2Commit>a7b9a9c0</ExpectedSts2Commit>
+  </PropertyGroup>
+</Project>

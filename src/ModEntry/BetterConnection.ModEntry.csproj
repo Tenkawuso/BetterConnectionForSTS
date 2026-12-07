@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <AssemblyName>BetterConnectionForSts</AssemblyName>
+    <RootNamespace>BetterConnection.ModEntry</RootNamespace>
+  </PropertyGroup>
+
+  <Target Name="ValidateSts2GameDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(HasSts2Assemblies)' != 'true'"
+           Text="Could not locate sts2.dll at '$(Sts2DataDir)'. Pass -p:Sts2GameDir=&quot;&lt;Slay the Spire 2 install directory&gt;&quot;." />
+  </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GameAdapter\BetterConnection.GameAdapter.csproj"
+                      ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(HasSts2Assemblies)' == 'true'">
+    <Reference Include="$(Sts2DataDir)\System.*.dll" Exclude="$(Sts2DataDir)\System.IO.Compression.Native.dll" Private="false" />
+    <Reference Include="$(Sts2DataDir)\Microsoft.*.dll" Exclude="$(Sts2DataDir)\Microsoft.DiaSymReader.Native.*.dll" Private="false" />
+    <Reference Include="$(Sts2DataDir)\netstandard.dll" Private="false" />
+    <Reference Include="$(Sts2DataDir)\mscorlib.dll" Private="false" />
+    <Reference Include="$(Sts2DataDir)\sts2.dll" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\GameAdapter\mod_manifest.json" Link="mod_manifest.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="CopyCompanionModAssemblies" AfterTargets="Build">
+    <PropertyGroup>
+      <GameAdapterOutDir>..\GameAdapter\bin\$(Configuration)\net8.0\</GameAdapterOutDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <CompanionDlls Include="$(GameAdapterOutDir)BetterConnection.GameAdapter.dll" />
+      <CompanionDlls Include="$(GameAdapterOutDir)BetterConnection.GameAdapter.pdb" Condition="Exists('$(GameAdapterOutDir)BetterConnection.GameAdapter.pdb')" />
+      <CompanionDlls Include="$(GameAdapterOutDir)BetterConnection.Session.dll" />
+      <CompanionDlls Include="$(GameAdapterOutDir)BetterConnection.Transport.dll" />
+      <CompanionDlls Include="$(GameAdapterOutDir)BetterConnection.Persistence.dll" />
+      <CompanionDlls Include="$(GameAdapterOutDir)BetterConnection.Party.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(CompanionDlls)" DestinationFolder="$(OutputPath)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

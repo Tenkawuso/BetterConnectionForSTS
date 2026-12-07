@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>BetterConnection.Transport</AssemblyName>
+    <RootNamespace>BetterConnection.Transport</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Session\BetterConnection.Session.csproj" />
+  </ItemGroup>
+</Project>

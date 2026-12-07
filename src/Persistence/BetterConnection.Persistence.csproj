@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>BetterConnection.Persistence</AssemblyName>
+    <RootNamespace>BetterConnection.Persistence</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Session\BetterConnection.Session.csproj" />
+  </ItemGroup>
+</Project>

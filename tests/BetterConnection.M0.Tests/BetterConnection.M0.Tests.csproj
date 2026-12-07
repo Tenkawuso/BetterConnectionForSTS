@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>BetterConnection.M0.Tests</AssemblyName>
+    <RootNamespace>BetterConnection.M0.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Session\BetterConnection.Session.csproj" />
+    <ProjectReference Include="..\..\src\Transport\BetterConnection.Transport.csproj" />
+    <ProjectReference Include="..\..\src\Persistence\BetterConnection.Persistence.csproj" />
+    <ProjectReference Include="..\..\src\Party\BetterConnection.Party.csproj" />
+    <ProjectReference Include="..\BetterConnection.M3.NetSim\BetterConnection.M3.NetSim.csproj" />
+  </ItemGroup>
+</Project>

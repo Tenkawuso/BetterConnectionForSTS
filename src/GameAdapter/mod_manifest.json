@@ -1,0 +1,12 @@
+{
+  "id": "BetterConnectionForSts",
+  "name": "Better Connection for STS",
+  "author": "Tenkawuso",
+  "description": "Reliable multiplayer reconnection, recovery checkpoints, and 4-8 player party adaptation for Slay the Spire 2.",
+  "version": "0.4.3-m4",
+  "has_pck": false,
+  "has_dll": true,
+  "affects_gameplay": true,
+  "dependencies": [],
+  "min_game_version": "0.114.0"
+}
