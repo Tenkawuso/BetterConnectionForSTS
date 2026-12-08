@@ -163,6 +163,7 @@ namespace BetterConnection.GameAdapter.Wire
         public bool RoomTransitionInProgress { get; set; }
         public bool CanResumePlayerTurn { get; set; }
         public List<ulong> ReadyToEndTurnNetIds { get; set; } = new();
+        public List<ulong> CannotUndoEndTurnNetIds { get; set; } = new();
         public string EncounterModelId { get; set; } = string.Empty;
         public int RoundNumber { get; set; }
         public int CurrentSide { get; set; }

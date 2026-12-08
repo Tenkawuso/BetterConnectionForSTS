@@ -1261,7 +1261,9 @@ namespace BetterConnection.GameAdapter
             bool endingOrEnemyTurn = combatManager.EndingPlayerTurnPhaseOne ||
                                      combatManager.EndingPlayerTurnPhaseTwo ||
                                      combatManager.IsEnemyTurnStarted;
+            bool allPlayersEndedTurn = combatManager.AllPlayersReadyToEndTurn();
             bool targetAlreadyEndedTurn = targetPlayer != null && combatManager.IsPlayerReadyToEndTurn(targetPlayer);
+            var actionState = runManager.ActionQueueSynchronizer.CombatState;
 
             var payload = new M0RejoinSyncPayload
             {
@@ -1280,9 +1282,9 @@ namespace BetterConnection.GameAdapter
                 ActTransition = verified ? ActTransitionRecovery.Capture(runManager, runState) : null,
                 RoomTransitionInProgress = runManager.IsChangingRooms,
                 CanResumePlayerTurn = combatState?.CurrentSide == CombatSide.Player &&
-                    runManager.ActionQueueSynchronizer.CombatState == ActionSynchronizerCombatState.PlayPhase &&
+                    actionState == ActionSynchronizerCombatState.PlayPhase &&
                     !endingOrEnemyTurn &&
-                    !targetAlreadyEndedTurn,
+                    !allPlayersEndedTurn,
                 NextChecksumId = RunManager.Instance?.ChecksumTracker?.NextId ?? 0,
                 HostNextActionId = RunManager.Instance?.ActionQueueSet?.NextActionId ?? 0,
                 HostSpendResourcesCount = M0LiveDiagnostics.SpendResourcesCallCount
@@ -1411,6 +1413,10 @@ namespace BetterConnection.GameAdapter
                     if (combatManager.IsPlayerReadyToEndTurn(p))
                     {
                         payload.ReadyToEndTurnNetIds.Add(p.NetId);
+                        if (!combatManager.CanUnEndTurn(p))
+                        {
+                            payload.CannotUndoEndTurnNetIds.Add(p.NetId);
+                        }
                     }
                     var pcs = p.PlayerCombatState;
                     if (pcs == null) continue;
@@ -1485,7 +1491,9 @@ namespace BetterConnection.GameAdapter
             M0LiveDiagnostics.WriteLine(
                 $"Host.SentRejoinSync target={senderId} seat={seatId} gen={generation} verified={verified} " +
                 $"combat={payload.IsCombatInProgress} pendingChoice={payload.PendingChoice?.ChoiceId.ToString() ?? "none"} " +
-                $"cardMappings={payload.CardMappings.Count} ledgers={payload.AcceptedLedgers.Count}");
+                $"cardMappings={payload.CardMappings.Count} ledgers={payload.AcceptedLedgers.Count} " +
+                $"actionState={actionState} canResumeTurn={payload.CanResumePlayerTurn} targetEnded={targetAlreadyEndedTurn} " +
+                $"allEnded={allPlayersEndedTurn} endingOrEnemyTurn={endingOrEnemyTurn}");
         }
 
         public static bool TryRegisterClientActionEnvelope(ActionQueueSynchronizer synchronizer, GameAction action)

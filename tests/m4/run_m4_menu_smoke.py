@@ -505,6 +505,54 @@ def exercise_group(host, clients, port, bind_address, direct_address, report, re
     report['reverseOrderRecovery'] = True
 
 
+def exercise_ended_turn_reconnect(host, client, report):
+    seats = (host, client)
+    start_combat(host, [client])
+    net_id = wait_for('client seat ticket', lambda: client.match(r'Client\.ReceivedSeatTicket netId=(\d+) seat=1 '))
+    client.send('end_turn')
+    pulse_until('client finished its turn while the host can still play', [client], 'dump_run_progress',
+                lambda: client.match(r'Run\.Progress .*inCombat=True side=Player round=1 .*endTurn=True .*actionState=PlayPhase'))
+    client.send('disconnect')
+    wait_for('host pauses for the disconnected client', lambda: host.match(rf'HostPauseBarrier\.Engaged playerId={net_id}\b'))
+    host.send('console_win_fixture')
+    wait_for('host blocks win while waiting for recovery', lambda: host.match(
+        r'Host\.CombatActionBlocked action=ConsoleCmdGameAction reason=HostPauseBarrier'))
+    report['winBlockedDuringRecovery'] = True
+
+    client.stop()
+    client.start()
+    client.send('press_rejoin_button')
+    wait_for('host captures the ended turn in a playable round', lambda: host.match(
+        rf'Host\.SentRejoinSync target={net_id} .*canResumeTurn=True targetEnded=True allEnded=False'))
+    wait_for('host verifies hydration', lambda: host.match(rf'Host\.ReceivedHydrationReady sender={net_id}\b'))
+    wait_for('client sees the release', lambda: client.match(r'M4\.LanRecoveryStatus paused=False'))
+    pulse_until('restored client is still marked as ended', [client], 'dump_run_progress',
+                lambda: client.match(r'Run\.Progress .*inCombat=True side=Player round=1 .*endTurn=True .*actionState=PlayPhase'))
+
+    host.send('end_turn')
+    pulse_until('both peers start round two without a second end-turn from the client', seats, 'dump_run_progress',
+                lambda: all(seat.match(r'Run\.Progress .*inCombat=True side=Player round=2 .*e=3 endTurn=False .*actionState=PlayPhase')
+                            for seat in seats))
+    report['endedTurnPreservedAfterReconnect'] = True
+
+    client.send('play_card_ui STRIKE_SILENT')
+    wait_for('client plays Strike from the native hand', lambda: client.match(
+        r'Control\.UiPlayCard entry=STRIKE_SILENT played=True via=NativeHandClick\b'))
+    action = wait_for('host starts the recovered client Strike', lambda: host.match(
+        rf'PlayCardAction\.Start actionId=(\d+) netId={net_id} card=CARD\.STRIKE_SILENT\b'))
+    for seat in seats:
+        wait_for(f'{seat.role} settles the same Strike', lambda: seat.match(
+            rf'PlayCardAction\.Finish actionId={action}\b .*energyBefore=3 energyAfter=2'))
+        assert len(re.findall(rf'PlayCardAction\.Start actionId={action}\b', seat.log())) == 1
+    report['cardSettledOnceOnBothPeers'] = True
+
+    host.send('console_win_fixture')
+    pulse_until('both peers see native combat rewards after win', seats, 'dump_run_progress',
+                lambda: all(seat.match(r'Run\.Progress .*room=CombatRoom overlay=NRewardsScreen inCombat=False .*gameOver=False')
+                            for seat in seats))
+    report['winSettledOnBothPeersAfterRecovery'] = True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--game', required=True, type=Path, help='Isolated game directory with the release ZIP extracted')
@@ -515,11 +563,14 @@ def main():
     parser.add_argument('--relay', action='store_true', help='Use a different join port via a local UDP relay')
     parser.add_argument('--latency-check', action='store_true', help='Verify lobby and combat nameplates with an 80 ms one-way relay delay')
     parser.add_argument('--full', action='store_true', help='Check connection errors, battle, restart and backup')
+    parser.add_argument('--ended-turn-reconnect', action='store_true', help='Check reconnect after ending a turn, then win in combat')
     parser.add_argument('--primary', action='store_true', help='Use the primary checkpoint in the full case')
     parser.add_argument('--players', type=int, choices=(2, 5, 8), default=2)
     args = parser.parse_args()
     if args.latency_check and (args.players != 2 or args.full):
         parser.error('--latency-check runs a separate two-player lobby and combat scenario')
+    if args.ended_turn_reconnect and (args.players != 2 or args.full or args.latency_check):
+        parser.error('--ended-turn-reconnect runs a separate two-player combat scenario')
     args.out = args.out.resolve()
     args.out.mkdir(parents=True)
     host = Seat(args.out / 'host', args.game.resolve(), args.template, 'host')
@@ -560,6 +611,8 @@ def main():
                 report['combatRttMsec'] = verify_latency_displays(host, clients[0], 'run')
             if args.full:
                 exercise_run(host, clients[0], args.port, args.bind, join_address, join_port, report, backup=not args.primary)
+            elif args.ended_turn_reconnect:
+                exercise_ended_turn_reconnect(host, clients[0], report)
     except Exception as error:
         report['error'] = str(error)
         raise

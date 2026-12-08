@@ -301,6 +301,9 @@ namespace BetterConnection.GameAdapter.Diagnostics
                         host.ActionQueueSynchronizer.RequestEnqueue(new ConsoleCmdGameAction(owner, "kill all", true));
                     }
                     break;
+                case "console_win_fixture":
+                    new DevConsole(true).ProcessCommand("win");
+                    break;
                 case "enter_shop_fixture":
                 case "enter_boss_fixture":
                 case "enter_rest_fixture":

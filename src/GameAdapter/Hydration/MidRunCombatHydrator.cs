@@ -430,18 +430,6 @@ namespace BetterConnection.GameAdapter.Hydration
             {
                 AccessTools.PropertySetter(turnStateType, "IsInProgress")?.Invoke(turnState, new object[] { true });
                 AccessTools.PropertySetter(turnStateType, "IsStarting")?.Invoke(turnState, new object[] { false });
-                if (sync.ReadyToEndTurnNetIds.Count > 0 &&
-                    AccessTools.PropertyGetter(turnStateType, "PlayersReadyToEndTurn")?.Invoke(turnState, null) is HashSet<Player> readySet)
-                {
-                    foreach (ulong readyNetId in sync.ReadyToEndTurnNetIds)
-                    {
-                        Player? readyPlayer = combatState.Players.FirstOrDefault(p => p.NetId == readyNetId);
-                        if (readyPlayer != null)
-                        {
-                            readySet.Add(readyPlayer);
-                        }
-                    }
-                }
             }
             foreach (var runModel in combatState.RunModels)
             {
@@ -483,6 +471,14 @@ namespace BetterConnection.GameAdapter.Hydration
             if (turnState != null && combatState.CurrentSide == CombatSide.Player)
             {
                 RestoredCombatTurnLoop.Start(combatManager, combatState, turnState);
+                // Restore readiness locally after the room subscribes to the native UI events.
+                foreach (ulong netId in sync.ReadyToEndTurnNetIds)
+                {
+                    if (runState.GetPlayer(netId) is { } readyPlayer)
+                    {
+                        PlayerCmd.EndTurn(readyPlayer, !sync.CannotUndoEndTurnNetIds.Contains(netId), null);
+                    }
+                }
             }
 
             M0LiveDiagnostics.LogCombatSnapshot("Client.AfterHydration", clientService.NetId);
