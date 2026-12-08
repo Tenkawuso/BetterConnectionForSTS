@@ -22,7 +22,7 @@ namespace BetterConnection.Party
         public const int LobbyPlayerCountBitWidth = 4;
 
         public const string ProtocolModId = "BetterConnectionForSts";
-        public const string ProtocolVersion = "0.4.3-m4";
+        public const string ProtocolVersion = "0.4.4-m4";
         public const string ProtocolModEntry = ProtocolModId + "-" + ProtocolVersion;
 
         public static int ClampHostCapacity(int requestedCapacity)

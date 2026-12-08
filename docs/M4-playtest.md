@@ -1,12 +1,12 @@
 # M4 局域网试玩说明
 
-支持 Windows《杀戮尖塔 2》`v0.114.0 / a7b9a9c0`。模组版本为 `0.4.3-m4`。房主和客户端使用同一份 M4 ZIP。
+支持 Windows《杀戮尖塔 2》`v0.114.0 / a7b9a9c0`。模组版本为 `0.4.4-m4`。房主和客户端使用同一份 M4 ZIP。
 
 ## 安装
 
 1. 退出游戏。若要保留旧版，先把旧的 `mods/BetterConnectionForSts` 文件夹移到 `mods` 外。
 2. 将 ZIP 里的 `BetterConnectionForSts` 文件夹解压到游戏根目录的 `mods` 下。确认 `mods/BetterConnectionForSts/mod_manifest.json` 存在。
-3. 正常启动游戏。首次使用模组时，按游戏提示允许加载。在模组列表确认 `Better Connection for STS` 已启用，版本是 `0.4.3-m4`。
+3. 正常启动游戏。首次使用模组时，按游戏提示允许加载。在模组列表确认 `Better Connection for STS` 已启用，版本是 `0.4.4-m4`。
 
 ## 建房和加入
 
