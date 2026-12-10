@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
@@ -10,6 +11,7 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
     private const int RoomLimit = 32;
     private readonly UdpClient _socket = new(bind);
     private readonly ConcurrentDictionary<Guid, Room> _rooms = new();
+    private readonly byte[] _cookieKey = RandomNumberGenerator.GetBytes(RelayWire.KeySize);
     public IPEndPoint Endpoint => (IPEndPoint)_socket.Client.LocalEndPoint!;
 
     public string CreateRoom()
@@ -30,7 +32,7 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
         else Directory.CreateDirectory(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         host.Write(Path.Combine(dir, "host.ticket"));
         guest.Write(Path.Combine(dir, "guest.ticket"));
-        if (!_rooms.TryAdd(id, new Room(host, guest))) throw new InvalidOperationException("Duplicate room identifier.");
+        if (!_rooms.TryAdd(id, new Room(host, guest, _cookieKey))) throw new InvalidOperationException("Duplicate room identifier.");
         return dir;
     }
 
@@ -42,7 +44,7 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
             {
                 var packet = await _socket.ReceiveAsync(cancellation);
                 if (!RelayWire.TryReadHeader(packet.Buffer, out var header) ||
-                    header.Kind is not (FrameKind.Hello or FrameKind.Uplink) ||
+                    header.Kind is not (FrameKind.Hello or FrameKind.Confirm or FrameKind.Uplink) ||
                     !_rooms.TryGetValue(header.Room, out var room) || room.Expires <= DateTimeOffset.UtcNow) continue;
 
                 var route = room.Route(header, packet);
@@ -94,7 +96,7 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
         }
     }
 
-    private sealed class Room(RelayTicket host, RelayTicket guest)
+    private sealed class Room(RelayTicket host, RelayTicket guest, byte[] cookieKey)
     {
         private const int PeerIdleMilliseconds = 8000;
         private readonly Peer _host = new(host);
@@ -108,14 +110,32 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
             {
                 Peer source = header.Role == Role.Host ? _host : _guest;
                 Peer target = header.Role == Role.Host ? _guest : _host;
-                if (source.Endpoint == null ? header.Kind != FrameKind.Hello : !source.Endpoint.Equals(packet.RemoteEndPoint)) return null;
+                if (source.Endpoint == null ? header.Kind == FrameKind.Uplink : !source.Endpoint.Equals(packet.RemoteEndPoint)) return null;
                 long now = Environment.TickCount64;
-                if (!RelayWire.Verify(packet.Buffer, source.Ticket.Key) || !source.Incoming.Accept(header.Sequence) ||
-                    !source.SpendBudget(now, packet.Buffer.Length)) return null;
+                if (!RelayWire.Verify(packet.Buffer, source.Ticket.Key) || !source.SpendBudget(now, packet.Buffer.Length)) return null;
+
+                if (source.Endpoint == null)
+                {
+                    long slot = now / 5000;
+                    Span<byte> cookie = stackalloc byte[32];
+                    WriteCookie(header, packet.RemoteEndPoint, slot, cookie);
+                    if (header.Kind == FrameKind.Hello)
+                    {
+                        var challenge = header with { Kind = FrameKind.Challenge, Sequence = ++source.Outgoing };
+                        return (packet.RemoteEndPoint, RelayWire.Encode(challenge, source.Ticket.Key, cookie[..RelayWire.CookieSize]), 0);
+                    }
+                    if (!MatchesCookie(packet.Buffer, cookie))
+                    {
+                        WriteCookie(header, packet.RemoteEndPoint, slot - 1, cookie);
+                        if (!MatchesCookie(packet.Buffer, cookie)) return null;
+                    }
+                }
+
+                if (!source.Incoming.Accept(header.Sequence)) return null;
 
                 source.Endpoint ??= packet.RemoteEndPoint;
                 source.LastSeen = now;
-                if (header.Kind == FrameKind.Hello)
+                if (header.Kind is FrameKind.Hello or FrameKind.Confirm)
                 {
                     var ready = header with { Kind = FrameKind.Ready, Sequence = ++source.Outgoing };
                     return (source.Endpoint, RelayWire.Encode(ready, source.Ticket.Key), 0);
@@ -126,6 +146,20 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
                 var forwarded = new Header(FrameKind.Downlink, target.Ticket.Role, header.Room, ++target.Outgoing);
                 return (target.Endpoint, RelayWire.Encode(forwarded, target.Ticket.Key, payload), payload.Length);
             }
+        }
+
+        private static bool MatchesCookie(byte[] packet, ReadOnlySpan<byte> cookie) =>
+            CryptographicOperations.FixedTimeEquals(RelayWire.Payload(packet), cookie[..RelayWire.CookieSize]);
+
+        private void WriteCookie(Header header, IPEndPoint endpoint, long slot, Span<byte> cookie)
+        {
+            Span<byte> input = stackalloc byte[31];
+            header.Room.TryWriteBytes(input[..16], bigEndian: true, out _);
+            input[16] = (byte)header.Role;
+            endpoint.Address.TryWriteBytes(input.Slice(17, 4), out _);
+            BinaryPrimitives.WriteUInt16BigEndian(input.Slice(21, 2), (ushort)endpoint.Port);
+            BinaryPrimitives.WriteInt64BigEndian(input[23..], slot);
+            HMACSHA256.HashData(cookieKey, input, cookie);
         }
 
         public void CountForwarded(Role role, int bytes)

@@ -3,6 +3,7 @@
 import argparse
 import base64
 from contextlib import ExitStack
+from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
@@ -90,10 +91,16 @@ def encode(ticket, kind, sequence, payload=b''):
     return content + hmac.digest(key, content, hashlib.sha256)[:16]
 
 
-def register(sock, ticket):
-    sock.send(encode(ticket, 1, 1))
+def register(sock, ticket, wrong_origin=None):
+    sock.send(encode(ticket, 1, 1, bytes(16)))
     reply = sock.recv(4096)
-    assert reply == encode(ticket, 3, 1), 'missing authenticated Ready response'
+    cookie = reply[30:-16]
+    assert len(cookie) == 16 and reply == encode(ticket, 5, 1, cookie), 'missing authenticated challenge'
+    confirm = encode(ticket, 6, 2, cookie)
+    if wrong_origin is not None:
+        wrong_origin(confirm)
+    sock.send(confirm)
+    assert sock.recv(4096) == encode(ticket, 3, 2), 'missing authenticated Ready response'
 
 
 class RelayTest(unittest.TestCase):
@@ -124,6 +131,11 @@ class RelayTest(unittest.TestCase):
                 sock.recv(4096)
         finally:
             sock.settimeout(timeout)
+
+    def test_listener_requires_specific_ipv4(self):
+        relay = self.start('rejected-bind', 'serve', self.folder / 'tickets', '0.0.0.0', 0, '127.0.0.1')
+        self.assertEqual(relay.process.wait(timeout=5), 2)
+        self.assertIn('specific IPv4 address', relay.log())
 
     def test_two_bridges_preserve_datagrams(self):
         relay, _ = self.service()
@@ -157,41 +169,58 @@ class RelayTest(unittest.TestCase):
         other_pass = json.loads((second / 'guest.ticket').read_bytes())
         host, guest, other, stranger = (self.udp(port) for _ in range(4))
         register(host, host_pass)
-        register(guest, guest_pass)
+        def confirm_from_wrong_address(packet):
+            stranger.send(packet)
+            self.silence(stranger)
+        register(guest, guest_pass, confirm_from_wrong_address)
         register(other, other_pass)
 
-        stranger.send(encode(guest_pass, 1, 2))
+        stranger.send(encode(guest_pass, 1, 3, bytes(16)))
         self.silence(stranger)  # The second address must not replace the already-bound endpoint.
-        guest.send(encode({**guest_pass, 'Key': host_pass['Key']}, 2, 2, b'wrong role key'))
-        guest.send(encode({**guest_pass, 'Room': other_pass['Room']}, 2, 2, b'wrong room key'))
-        guest.send(encode(guest_pass, 2, 2, bytes(2049)))
+        guest.send(encode({**guest_pass, 'Key': host_pass['Key']}, 2, 3, b'wrong role key'))
+        guest.send(encode({**guest_pass, 'Room': other_pass['Room']}, 2, 3, b'wrong room key'))
+        guest.send(encode(guest_pass, 2, 3, bytes(2049)))
         self.silence(host)
 
-        guest.send(encode(guest_pass, 2, 3, b'new'))
-        guest.send(encode(guest_pass, 2, 2, b'reordered'))
-        self.assertEqual(host.recv(4096), encode(host_pass, 4, 2, b'new'))
-        self.assertEqual(host.recv(4096), encode(host_pass, 4, 3, b'reordered'))
-        guest.send(encode(guest_pass, 2, 3, b'new'))
+        guest.send(encode(guest_pass, 2, 4, b'new'))
+        guest.send(encode(guest_pass, 2, 3, b'reordered'))
+        self.assertEqual(host.recv(4096), encode(host_pass, 4, 3, b'new'))
+        self.assertEqual(host.recv(4096), encode(host_pass, 4, 4, b'reordered'))
+        guest.send(encode(guest_pass, 2, 4, b'new'))
         self.silence(host)
         self.silence(other)
         self.assertEqual(stats(relay, second)['g2hPackets'], 0)
         for key in (host_pass['Key'], guest_pass['Key'], other_pass['Key']):
             self.assertNotIn(key, relay.log())
 
-    def test_expired_room_and_clean_restart(self):
+    def test_expired_room_and_cli_ticket_errors(self):
         relay, port = self.service(lifetime=2)
         room = create_room(relay)
         host_pass = json.loads((room / 'host.ticket').read_bytes())
         host = self.udp(port)
         register(host, host_pass)
+        wrong_role = self.start('wrong-role', 'join', room / 'host.ticket', 25567)
+        self.assertEqual(wrong_role.process.wait(timeout=5), 1)
+        self.assertIn('Check arguments, ticket role and expiration', wrong_role.log())
         time.sleep(2.05)
-        host.send(encode(host_pass, 1, 2))
+        host.send(encode(host_pass, 1, 3, bytes(16)))
         self.silence(host)
+        expired = self.start('expired', 'host', room / 'host.ticket', 25565)
+        self.assertEqual(expired.process.wait(timeout=5), 1)
+        self.assertIn('Check arguments, ticket role and expiration', expired.log())
+
+    def test_restart_invalidates_an_unexpired_room(self):
+        relay, port = self.service()
+        room = create_room(relay)
+        host_pass = json.loads((room / 'host.ticket').read_bytes())
+        host = self.udp(port)
+        register(host, host_pass)
         relay.stop()
         self.assertEqual(relay.process.returncode, 0)
         new = self.start('server-restarted', 'serve', self.folder / 'tickets', '127.0.0.1', port)
         new.wait(rf'listening=127\.0\.0\.1:{port}\b')
-        host.send(encode(host_pass, 1, 3))
+        self.assertGreater(datetime.fromisoformat(host_pass['Expires']), datetime.now(timezone.utc))
+        host.send(encode(host_pass, 1, 3, bytes(16)))
         self.silence(host)
 
 

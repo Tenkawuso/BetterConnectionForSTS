@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 namespace BetterConnection.M5Relay;
 
 internal enum Role : byte { Host = 1, Guest = 2 }
-internal enum FrameKind : byte { Hello = 1, Uplink = 2, Ready = 3, Downlink = 4 }
+internal enum FrameKind : byte { Hello = 1, Uplink = 2, Ready = 3, Downlink = 4, Challenge = 5, Confirm = 6 }
 
 internal readonly record struct Header(FrameKind Kind, Role Role, Guid Room, ulong Sequence);
 
@@ -14,6 +14,7 @@ internal static class RelayWire
     private const int HeaderSize = 30;
     private const int TagSize = 16;
     public const int KeySize = 32;
+    public const int CookieSize = 16;
     public const int PayloadLimit = 2048;
 
     public static byte[] Encode(Header header, ReadOnlySpan<byte> key, ReadOnlySpan<byte> payload = default)
@@ -41,7 +42,11 @@ internal static class RelayWire
         var role = (Role)bytes[5];
         int size = bytes.Length - HeaderSize - TagSize;
         if (role is not (Role.Host or Role.Guest)) return false;
-        if (kind is FrameKind.Hello or FrameKind.Ready)
+        if (kind is FrameKind.Hello or FrameKind.Challenge or FrameKind.Confirm)
+        {
+            if (size != CookieSize) return false;
+        }
+        else if (kind == FrameKind.Ready)
         {
             if (size != 0) return false;
         }

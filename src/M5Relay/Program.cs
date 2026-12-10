@@ -13,7 +13,11 @@ try
         IPAddress bind = args.Length > 2 ? ParseIpv4(args[2]) : IPAddress.Loopback;
         int port = args.Length > 3 ? ParseInt(args[3], 0, 65535) : 25566;
         IPAddress advertised = args.Length > 4 ? ParseIpv4(args[4]) : bind;
-        if (advertised.Equals(IPAddress.Any)) throw new ArgumentException("Set a specific advertised IPv4 address.");
+        if (bind.Equals(IPAddress.Any) || advertised.Equals(IPAddress.Any))
+        {
+            Console.Error.WriteLine("Use a specific IPv4 address for both listening and advertising.");
+            return 2;
+        }
         int seconds = args.Length > 5 ? ParseInt(args[5], 2, 7200) : 2700;
         using var relay = new RelayServer(new IPEndPoint(bind, port), advertised, folder, TimeSpan.FromSeconds(seconds));
         Console.WriteLine($"listening={relay.Endpoint} roomSeconds={seconds}");
@@ -41,7 +45,7 @@ catch (SocketException ex)
     Console.Error.WriteLine($"UDP setup or communication failed ({ex.SocketErrorCode}).");
     return 1;
 }
-catch (Exception ex) when (ex is ArgumentException or IOException or JsonException or UnauthorizedAccessException)
+catch (Exception ex) when (ex is ArgumentException or IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
 {
     Console.Error.WriteLine("Check arguments, ticket role and expiration, and access to the ticket directory.");
     return 1;

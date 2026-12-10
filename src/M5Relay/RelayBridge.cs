@@ -41,7 +41,8 @@ internal sealed class RelayBridge(RelayTicket ticket, int gamePort)
     private async Task HeartbeatAsync(UdpClient relay, CancellationToken token)
     {
         using var heartbeat = new PeriodicTimer(TimeSpan.FromSeconds(1));
-        do { await SendAsync(relay, FrameKind.Hello, ReadOnlyMemory<byte>.Empty, token); }
+        var padding = new byte[RelayWire.CookieSize];
+        do { await SendAsync(relay, FrameKind.Hello, padding, token); }
         while (await heartbeat.WaitForNextTickAsync(token));
     }
 
@@ -78,8 +79,14 @@ internal sealed class RelayBridge(RelayTicket ticket, int gamePort)
             {
                 var data = await relay.ReceiveAsync(token);
                 if (!RelayWire.TryReadHeader(data.Buffer, out var header) || header.Room != ticket.Room || header.Role != ticket.Role ||
-                    header.Kind is not (FrameKind.Ready or FrameKind.Downlink) || !RelayWire.Verify(data.Buffer, ticket.Key) ||
+                    header.Kind is not (FrameKind.Ready or FrameKind.Downlink or FrameKind.Challenge) || !RelayWire.Verify(data.Buffer, ticket.Key) ||
                     !seen.Accept(header.Sequence)) continue;
+
+                if (header.Kind == FrameKind.Challenge)
+                {
+                    await SendAsync(relay, FrameKind.Confirm, RelayWire.Payload(data.Buffer).ToArray(), token);
+                    continue;
+                }
 
                 if (header.Kind == FrameKind.Ready)
                 {

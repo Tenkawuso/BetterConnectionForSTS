@@ -15,23 +15,39 @@ from run_m4_menu_smoke import (Seat, configure_display_name, count_mod_errors, o
 
 
 def fight_to_rewards(seats, offsets):
-    end = time.monotonic() + 120
+    priorities = {
+        'host': [('BASH', 2), ('STRIKE_IRONCLAD', 1), ('DEFEND_IRONCLAD', 1)],
+        'client': [('NEUTRALIZE', 0), ('STRIKE_SILENT', 1), ('DEFEND_SILENT', 1)],
+    }
+    status = (r'Run\.Progress .*overlay=(\w+) inCombat=(\w+) side=(\w+) round=\d+ '
+              r'hp=-?\d+ e=(-?\d+) endTurn=(\w+) .*gameOver=(\w+) actionState=(\w+)')
+    end = time.monotonic() + 150
     winners = set()
     while time.monotonic() < end:
         for seat in seats:
-            seat.send('dump_run_progress')
-        time.sleep(0.3)
-        for seat in seats:
-            if seat.match(r'Run\.Progress .*gameOver=True', offsets[seat]):
-                raise AssertionError(f'{seat.role} lost the test battle')
-            if seat.match(r'Run\.Progress .*room=CombatRoom overlay=NRewardsScreen inCombat=False',
-                          offsets[seat]):
+            if seat in winners:
+                continue
+            offset = len(seat.log())
+            overlay, fighting, side, energy, ended, lost, phase = pulse_until(
+                f'{seat.role} combat progress', [seat], 'dump_run_progress', lambda: seat.match(status, offset))
+            assert lost == 'False', f'{seat.role} lost the test battle'
+            if overlay == 'NRewardsScreen' and fighting == 'False':
                 winners.add(seat)
-            if seat not in winners and seat.match(r'Run\.Progress .*inCombat=True', offsets[seat]):
-                seat.send('advance_step')
+                continue
+            if (fighting, side, ended, phase) != ('True', 'Player', 'False', 'PlayPhase'):
+                continue
+            hand = pulse_until(f'{seat.role} combat hand', [seat], 'dump_state', lambda: seat.match(
+                r'Snapshot\[ManualDump\].*focus=(\d+) .*inCombat=True.*\| P\(\1\):[^|]*?hand=\[([^\]]*)\]', offset))
+            cards = {item.split('#', 1)[0] for item in hand[1].split(',')}
+            card = next((name for name, cost in priorities[seat.role] if name in cards and int(energy) >= cost), None)
+            if card is None:
+                seat.send('end_turn')
+            else:
+                seat.send(f'play_card {card}')
+                wait_for(f'{seat.role} settles {card}', lambda: seat.match(
+                    rf'Snapshot\[PlayCard\.Finish\.{card}\]', offset), timeout=12)
         if len(winners) == len(seats):
             break
-        time.sleep(0.35)
     assert len(winners) == len(seats), 'Both game instances must reach native battle rewards'
 
     def matching_rewards():
