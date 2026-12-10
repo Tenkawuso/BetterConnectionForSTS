@@ -113,7 +113,7 @@ class RelayTest(unittest.TestCase):
         return self.resources.enter_context(Process(self.binary, self.folder, name, *args))
 
     def service(self, lifetime=45, port=0):
-        process = self.start('server', 'serve', self.folder / 'tickets', '127.0.0.1', port, '127.0.0.1', lifetime)
+        process = self.start('server', 'serve', self.folder / '票据', '127.0.0.1', port, '127.0.0.1', lifetime)
         listening = process.wait(r'listening=127\.0\.0\.1:(\d+)')
         return process, int(listening.group(1))
 
@@ -217,7 +217,7 @@ class RelayTest(unittest.TestCase):
         register(host, host_pass)
         relay.stop()
         self.assertEqual(relay.process.returncode, 0)
-        new = self.start('server-restarted', 'serve', self.folder / 'tickets', '127.0.0.1', port)
+        new = self.start('server-restarted', 'serve', self.folder / '票据', '127.0.0.1', port)
         new.wait(rf'listening=127\.0\.0\.1:{port}\b')
         self.assertGreater(datetime.fromisoformat(host_pass['Expires']), datetime.now(timezone.utc))
         host.send(encode(host_pass, 1, 3, bytes(16)))

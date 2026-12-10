@@ -187,6 +187,6 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
 internal static class UdpErrors
 {
     public static bool IsTransient(SocketException ex) => ex.SocketErrorCode is
-        SocketError.ConnectionReset or SocketError.ConnectionRefused or SocketError.HostUnreachable or
+        SocketError.ConnectionReset or SocketError.ConnectionRefused or SocketError.NetworkReset or SocketError.HostUnreachable or
         SocketError.NetworkUnreachable or SocketError.MessageSize or SocketError.NoBufferSpaceAvailable;
 }

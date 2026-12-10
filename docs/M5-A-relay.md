@@ -24,7 +24,7 @@ $relay = (Resolve-Path 'out/m5a-relay/BetterConnection.M5Relay.dll').Path
 
 ## 自动验证
 
-运行独立进程的 UDP 测试，使用 Python 标准库及上面构建的 DLL。
+运行独立进程的 UDP 测试，使用 Python 3.11 或更高版本的标准库及上面构建的 DLL。
 
 ```powershell
 python tests/m5/test_relay.py --relay $relay --out out/m5a-udp
