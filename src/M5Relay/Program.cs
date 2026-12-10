@@ -1,15 +1,20 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Text.Json;
 using System.Text;
+using System.Text.Json;
 using BetterConnection.M5Relay;
 
-Console.OutputEncoding = Encoding.UTF8;
 using var shutdown = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; shutdown.Cancel(); };
 
 try
 {
+    if (Console.IsOutputRedirected)
+    {
+        var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+        Console.SetOut(output);
+    }
+
     if (args is ["serve", var folder, ..] && args.Length <= 6)
     {
         IPAddress bind = args.Length > 2 ? ParseIpv4(args[2]) : IPAddress.Loopback;

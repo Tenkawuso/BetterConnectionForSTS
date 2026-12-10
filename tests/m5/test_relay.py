@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import os
 import re
 import socket
 import struct
@@ -32,7 +33,8 @@ class Process:
         self.service = args[0] == 'serve'
         with self.log_path.open('wb') as stream:
             self.process = subprocess.Popen(['dotnet', str(binary), *map(str, args)], stdin=subprocess.PIPE,
-                                            stdout=stream, stderr=subprocess.STDOUT, text=True)
+                                            stdout=stream, stderr=subprocess.STDOUT, text=True,
+                                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
 
     def __enter__(self):
         return self
@@ -112,8 +114,8 @@ class RelayTest(unittest.TestCase):
     def start(self, name, *args):
         return self.resources.enter_context(Process(self.binary, self.folder, name, *args))
 
-    def service(self, lifetime=45, port=0):
-        process = self.start('server', 'serve', self.folder / '票据', '127.0.0.1', port, '127.0.0.1', lifetime)
+    def service(self, lifetime=45, port=0, ticket_dir='tickets'):
+        process = self.start('server', 'serve', self.folder / ticket_dir, '127.0.0.1', port, '127.0.0.1', lifetime)
         listening = process.wait(r'listening=127\.0\.0\.1:(\d+)')
         return process, int(listening.group(1))
 
@@ -136,6 +138,17 @@ class RelayTest(unittest.TestCase):
         relay = self.start('rejected-bind', 'serve', self.folder / 'tickets', '0.0.0.0', 0, '127.0.0.1')
         self.assertEqual(relay.process.wait(timeout=5), 2)
         self.assertIn('specific IPv4 address', relay.log())
+
+    def test_redirected_output_preserves_unicode_ticket_path(self):
+        ticket_dir = '票据'
+        try:
+            os.fsencode(ticket_dir)
+        except UnicodeEncodeError:
+            self.skipTest('Filesystem encoding cannot represent the Unicode fixture')
+        relay, _ = self.service(ticket_dir=ticket_dir)
+        room = create_room(relay)
+        self.assertEqual(room.parent, self.folder / ticket_dir)
+        self.assertTrue((room / 'guest.ticket').is_file())
 
     def test_two_bridges_preserve_datagrams(self):
         relay, _ = self.service()
@@ -217,7 +230,7 @@ class RelayTest(unittest.TestCase):
         register(host, host_pass)
         relay.stop()
         self.assertEqual(relay.process.returncode, 0)
-        new = self.start('server-restarted', 'serve', self.folder / '票据', '127.0.0.1', port)
+        new = self.start('server-restarted', 'serve', self.folder / 'tickets', '127.0.0.1', port)
         new.wait(rf'listening=127\.0\.0\.1:{port}\b')
         self.assertGreater(datetime.fromisoformat(host_pass['Expires']), datetime.now(timezone.utc))
         host.send(encode(host_pass, 1, 3, bytes(16)))
