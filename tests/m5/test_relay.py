@@ -30,7 +30,7 @@ def wait_for(predicate, message, timeout=10):
 class Process:
     def __init__(self, binary, folder, name, *args):
         self.log_path = folder / f'{name}.log'
-        self.service = args[0] == 'serve'
+        self.service = args[0] in ('serve', 'serve-lobby')
         with self.log_path.open('wb') as stream:
             self.process = subprocess.Popen(['dotnet', str(binary), *map(str, args)], stdin=subprocess.PIPE,
                                             stdout=stream, stderr=subprocess.STDOUT, text=True,

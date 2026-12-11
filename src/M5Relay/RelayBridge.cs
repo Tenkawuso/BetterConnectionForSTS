@@ -1,10 +1,16 @@
+using System;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace BetterConnection.M5Relay;
 
 internal sealed class RelayBridge(RelayTicket ticket, int gamePort)
 {
+    private readonly TaskCompletionSource<int> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _localPort;
+    public Task<int> Ready => _ready.Task;
     private long _sequence;
     private IPEndPoint? _guestGame;
     private long _sentPackets;
@@ -16,13 +22,17 @@ internal sealed class RelayBridge(RelayTicket ticket, int gamePort)
     {
         using var relay = new UdpClient(AddressFamily.InterNetwork);
         using var game = new UdpClient(new IPEndPoint(IPAddress.Loopback, ticket.Role == Role.Host ? 0 : gamePort));
+        _localPort = ((IPEndPoint)game.Client.LocalEndPoint!).Port;
         if (ticket.Role == Role.Host) game.Connect(new IPEndPoint(IPAddress.Loopback, gamePort));
         relay.Connect(ticket.Endpoint);
         Console.WriteLine($"bridgeRole={ticket.Role} gamePort={gamePort}");
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        var remaining = ticket.Expires - DateTimeOffset.UtcNow;
-        stop.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+        if (!ticket.Renewable)
+        {
+            var remaining = ticket.Expires - DateTimeOffset.UtcNow;
+            stop.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+        }
         Task[] activity = [HeartbeatAsync(relay, stop.Token), ReadGameAsync(game, relay, stop.Token), ReadRelayAsync(relay, game, stop.Token)];
         try
         {
@@ -92,6 +102,7 @@ internal sealed class RelayBridge(RelayTicket ticket, int gamePort)
                 {
                     if (!ready) Console.WriteLine($"relayReady role={ticket.Role}");
                     ready = true;
+                    _ready.TrySetResult(_localPort);
                     continue;
                 }
 

@@ -1,4 +1,6 @@
+using System;
 using System.Buffers.Binary;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 
 namespace BetterConnection.M5Relay;
@@ -90,4 +92,11 @@ internal sealed class SequenceWindow
         _seen |= flag;
         return true;
     }
+}
+
+internal static class UdpErrors
+{
+    public static bool IsTransient(SocketException ex) => ex.SocketErrorCode is
+        SocketError.ConnectionReset or SocketError.ConnectionRefused or SocketError.NetworkReset or SocketError.HostUnreachable or
+        SocketError.NetworkUnreachable or SocketError.MessageSize or SocketError.NoBufferSpaceAvailable;
 }

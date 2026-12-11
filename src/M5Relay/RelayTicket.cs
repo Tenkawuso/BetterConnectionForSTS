@@ -1,3 +1,5 @@
+using System;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -5,7 +7,8 @@ using System.Text.Json.Serialization;
 
 namespace BetterConnection.M5Relay;
 
-internal sealed record RelayTicket(Guid Room, Role Role, string Address, int Port, DateTimeOffset Expires, byte[] Key)
+internal sealed record RelayTicket(Guid Room, Role Role, string Address, int Port, DateTimeOffset Expires, byte[] Key,
+    bool Renewable = false)
 {
     [JsonIgnore]
     public IPEndPoint Endpoint => new(IPAddress.Parse(Address), Port);

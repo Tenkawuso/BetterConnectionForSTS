@@ -167,6 +167,8 @@ namespace BetterConnection.GameAdapter.Wire
         public string EncounterModelId { get; set; } = string.Empty;
         public int RoundNumber { get; set; }
         public int CurrentSide { get; set; }
+        public int? ActiveCombatRoomId { get; set; }
+        public int? ActiveCombatNextRoomId { get; set; }
         public uint NextCreatureId { get; set; }
         public Dictionary<ulong, uint> PlayerCreatureIds { get; set; } = new();
         public Dictionary<ulong, M0OrbQueueDto> PlayerOrbQueues { get; set; } = new();

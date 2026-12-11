@@ -187,6 +187,9 @@ namespace BetterConnection.GameAdapter.UI
                 menu.SubmenuStack.Push(screen);
                 M0LiveCoordinator.BeginNewLanSession();
                 M0LiveDiagnostics.UpdateRole("host");
+#if BC_M5
+                M5.M5LobbyRuntime.RestoreHost(service, run);
+#endif
                 M0LiveDiagnostics.WriteLine(
                     $"Host.CheckpointReloadOpened seq={checkpoint.CheckpointSeq} usedBackup={usedBackup} act={checkpoint.ActIndex} coord=({checkpoint.MapCol},{checkpoint.MapRow}) port={port}");
                 return true;

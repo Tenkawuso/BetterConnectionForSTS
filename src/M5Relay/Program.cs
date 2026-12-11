@@ -1,11 +1,17 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using BetterConnection.M5Relay;
 
 using var shutdown = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; shutdown.Cancel(); };
+using var terminate = OperatingSystem.IsWindows() ? null : PosixSignalRegistration.Create(PosixSignal.SIGTERM, signal =>
+{
+    signal.Cancel = true;
+    shutdown.Cancel();
+});
 
 try
 {
@@ -15,6 +21,27 @@ try
         Console.SetOut(output);
     }
 
+#if BC_M5_LOBBY
+    if (args is ["serve-lobby", var state, ..] && args.Length <= 8)
+    {
+        int http = args.Length > 2 ? ParseInt(args[2], 0, 65535) : 25568;
+        int udp = args.Length > 3 ? ParseInt(args[3], 0, 65535) : 25566;
+        var address = args.Length > 4 ? ParseIpv4(args[4]) : IPAddress.Loopback;
+        var advertised = args.Length > 5 ? ParseIpv4(args[5]) : address;
+        if (address.Equals(IPAddress.Any) || advertised.Equals(IPAddress.Any)) return 2;
+        int advertisedPort = args.Length > 6 ? ParseInt(args[6], 0, 65535) : 0;
+        int idleSeconds = args.Length > 7 ? ParseInt(args[7], 5, 86400) : 21600;
+        using var server = new RelayServer(new IPEndPoint(address, udp), advertised, state, TimeSpan.FromSeconds(idleSeconds), advertisedPort);
+        await using var directory = new LobbyServer(server, state, http);
+        await directory.StartAsync(shutdown.Token);
+        Console.WriteLine($"listening={server.Endpoint}");
+        _ = Task.Run(() => LobbyControlsAsync(directory, server, shutdown));
+        await server.RunAsync(shutdown.Token);
+        return 0;
+    }
+
+    Console.Error.WriteLine("serve-lobby <private-state-directory> [http-port [udp-port [bind-ipv4 [advertised-ipv4 [advertised-udp-port [idle-seconds]]]]]]");
+#else
     if (args is ["serve", var folder, ..] && args.Length <= 6)
     {
         IPAddress bind = args.Length > 2 ? ParseIpv4(args[2]) : IPAddress.Loopback;
@@ -44,6 +71,7 @@ try
     Console.Error.WriteLine("serve <ticket-directory> [listen-ip [udp-port [advertised-ip [room-seconds]]]]");
     Console.Error.WriteLine("host <host.ticket> <loopback-game-port>");
     Console.Error.WriteLine("join <guest.ticket> <loopback-listen-port>");
+#endif
     return 2;
 }
 catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { return 0; }
@@ -64,6 +92,7 @@ static IPAddress ParseIpv4(string text) => IPAddress.TryParse(text, out var addr
 static int ParseInt(string text, int min, int max) => int.TryParse(text, out int value) &&
     value >= min && value <= max ? value : throw new ArgumentException("Value out of range.");
 
+#if !BC_M5_LOBBY
 static async Task ReadControlsAsync(RelayServer relay, CancellationTokenSource shutdown)
 {
     while (await Console.In.ReadLineAsync(shutdown.Token) is { } line)
@@ -87,3 +116,25 @@ static async Task ReadControlsAsync(RelayServer relay, CancellationTokenSource s
         }
     }
 }
+
+#else
+static async Task LobbyControlsAsync(LobbyServer lobby, RelayServer relay, CancellationTokenSource shutdown)
+{
+    try
+    {
+        while (await Console.In.ReadLineAsync(shutdown.Token) is { } command)
+        {
+            switch (command.Trim())
+            {
+                case "directory-stop": await lobby.StopAsync(); break;
+                case "directory-start": await lobby.StartAsync(shutdown.Token); break;
+                case "stats": relay.LogStats(); break;
+                case "quit": await shutdown.CancelAsync(); return;
+                default: Console.WriteLine("Commands: directory-stop, directory-start, stats, quit"); break;
+            }
+        }
+    }
+    catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { }
+    catch (IOException) { Console.Error.WriteLine("Directory listener unavailable."); }
+}
+#endif

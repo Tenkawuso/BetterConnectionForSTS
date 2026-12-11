@@ -727,6 +727,34 @@ namespace BetterConnection.GameAdapter
             bool retry = false;
             try
             {
+#if BC_M5
+                if (M5.M5LobbyRuntime.Enabled && initializer is ENetClientConnectionInitializer enet)
+                {
+                    int sessionEpoch = _clientSessionEpoch;
+                    bool IsCurrent() => sessionEpoch == _clientSessionEpoch &&
+                        (!autoEpoch.HasValue || CanAutoReconnect(autoEpoch.Value));
+                    try
+                    {
+                        var refreshed = await M5.M5LobbyRuntime.RefreshGuestAsync(enet, IsCurrent);
+                        if (!IsCurrent()) return;
+                        if (!ReferenceEquals(refreshed, enet))
+                        {
+                            if (StagedLanJoins.TryGetValue(enet, out var staged)) StagedLanJoins.Add(refreshed, staged);
+                            flow = new JoinFlow(new NetClientGameService(PeerVersionInfo.LocalDefault()), refreshed);
+                            if (flow.NetService is NetClientGameService relayedClient)
+                                M5.M5LobbyRuntime.TrackRefreshedGuest(relayedClient);
+                        }
+                    }
+                    catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or IOException or
+                                               TimeoutException or OperationCanceledException or System.Net.Sockets.SocketException)
+                    {
+                        M0LiveDiagnostics.WriteLine($"M5.GuestRouteUnavailable error={ex.GetType().Name}");
+                        retry = IsCurrent();
+                        RecoveryBanner.Show(autoEpoch.HasValue ? RecoveryBanner.Phase.Interrupted : RecoveryBanner.Phase.Failed);
+                        return;
+                    }
+                }
+#endif
                 var result = await flow.Begin(tree);
                 if (flow.NetService is NetClientGameService connected && !CanUseClientConnection(connected)) return;
                 if (result.loadJoinResponse is { } response &&
@@ -963,7 +991,8 @@ namespace BetterConnection.GameAdapter
                     return;
                 }
 
-                string runJson = SaveManager.ToJson(roomEntrySave ?? runManager.ToSave(null));
+                var nativeSave = roomEntrySave ?? runManager.ToSave(null);
+                string runJson = SaveManager.ToJson(nativeSave);
                 var coord = runState.CurrentMapCoord;
                 long seq = Interlocked.Increment(ref _hostCheckpointSeq);
                 var endpoint = hostService.NetHost is ENetHost ? LanLobbyConnection.GetHostEndpoint(hostService) : null;
@@ -979,6 +1008,9 @@ namespace BetterConnection.GameAdapter
                     endpoint?.BindAddress);
 
                 SessionCheckpointStore.SaveHostCheckpoint(GetRuntimePath("host_checkpoint.json"), checkpoint);
+#if BC_M5
+                M5.M5LobbyRuntime.SaveHostRouteForCheckpoint(hostService, nativeSave);
+#endif
                 M0LiveDiagnostics.WriteLine(
                     $"Host.CheckpointSaved seq={seq} stage={stage} act={checkpoint.ActIndex} coord=({checkpoint.MapCol},{checkpoint.MapRow}) seats={checkpoint.Seats.Count} ledger={checkpoint.ActionLedger.Count}");
             }
@@ -1396,6 +1428,8 @@ namespace BetterConnection.GameAdapter
                 }
                 payload.RoundNumber = combatState.RoundNumber;
                 payload.CurrentSide = (int)combatState.CurrentSide;
+                payload.ActiveCombatRoomId = runState.RunLocation.roomId;
+                payload.ActiveCombatNextRoomId = runState.NextRoomId;
                 if (AccessTools.Field(typeof(CombatState), "_nextCreatureId")?.GetValue(combatState) is uint nextCid)
                 {
                     payload.NextCreatureId = nextCid;

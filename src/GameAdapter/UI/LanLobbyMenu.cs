@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using BetterConnection.GameAdapter.Diagnostics;
 using BetterConnection.Party;
@@ -19,6 +20,9 @@ using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
+#if BC_M5
+using BetterConnection.GameAdapter.M5;
+#endif
 
 namespace BetterConnection.GameAdapter.UI;
 
@@ -157,6 +161,29 @@ internal static class LanLobbyMenu
         };
         address.TextSubmitted += _ => { if (!join.Disabled) join.EmitSignal(BaseButton.SignalName.Pressed); };
 
+#if BC_M5
+        if (M5LobbyRuntime.Enabled)
+        {
+            M5LobbyMenu.Attach(margin, fields, __instance,
+                (directory, room, publishKey, report) =>
+                {
+                    if (GetMenu(__instance) is not { } menu || !SavePlayerName()) return;
+                    if (!LanEndpoint.TryParsePort(port.Text, out ushort hostPort))
+                    {
+                        report(Text("请输入有效的本地 UDP 端口。", "Enter a valid local UDP port."));
+                        return;
+                    }
+                    StartHost(menu, hostPort, LanEndpoint.LoopbackAddress, report,
+                        (service, lobby) => M5LobbyMenu.AddHostControls(lobby, service, directory, room, publishKey));
+                },
+                (joinPort, statusLabel, openButton, joinButton, accepted, token) =>
+                    GetMenu(__instance) is { } menu && SavePlayerName()
+                        ? JoinAsync(menu, __instance, LanEndpoint.LoopbackAddress, joinPort, statusLabel,
+                            openButton, joinButton, accepted, token)
+                        : Task.FromResult(false));
+        }
+#endif
+
         if (AccessTools.Field(typeof(NMultiplayerSubmenu), "_hostButton").GetValue(__instance) is Control nativeHost)
         {
             nativeHost.FocusNeighborRight = nativeHost.GetPathTo(playerName.Editable ? playerName : bind);
@@ -173,7 +200,8 @@ internal static class LanLobbyMenu
     private static NMainMenu? GetMenu(NMultiplayerSubmenu screen) =>
         NGame.Instance?.RootSceneContainer.CurrentScene is NMainMenu menu && menu.SubmenuStack.Peek() == screen ? menu : null;
 
-    private static void StartHost(NMainMenu menu, ushort port, string bindAddress, Action<string> displayError)
+    private static void StartHost(NMainMenu menu, ushort port, string bindAddress, Action<string> displayError,
+        Action<NetHostGameService, NCharacterSelectScreen>? opened = null)
     {
         if (M0LiveCoordinator.IsClientJoinInProgress)
         {
@@ -207,6 +235,7 @@ internal static class LanLobbyMenu
             M0LiveDiagnostics.UpdateRole("host");
             M0LiveCoordinator.BeginNewLanSession();
             M0LiveDiagnostics.WriteLine($"M4.LanHostOpened port={port} capacity={capacity}");
+            opened?.Invoke(service, lobby);
         }
         catch (Exception ex)
         {
@@ -216,14 +245,21 @@ internal static class LanLobbyMenu
         }
     }
 
-    private static async Task JoinAsync(NMainMenu menu, NMultiplayerSubmenu screen, string host, ushort port,
-        Label status, Button create, Button join)
+    private static async Task<bool> JoinAsync(NMainMenu menu, NMultiplayerSubmenu screen, string host, ushort port,
+        Label status, Button create, Button join, Action<NetClientGameService>? accepted = null,
+        CancellationToken cancellation = default)
     {
+        if (M0LiveCoordinator.IsClientJoinInProgress)
+        {
+            status.Text = Text("正在重连上一局，请稍后重试。", "Rejoining the previous run. Try again shortly.");
+            return false;
+        }
         create.Disabled = join.Disabled = true;
         status.Text = Text("正在连接…", "Connecting…");
         var initializer = LanLobbyConnection.CreateFirstJoin(host, port);
         var service = new NetClientGameService(PeerVersionInfo.LocalDefault());
         var flow = new JoinFlow(service, initializer);
+        using var cancelNative = cancellation.Register(() => flow.CancelToken.Cancel());
         void CancelIfClosed()
         {
             if (!screen.IsVisibleInTree()) flow.CancelToken.Cancel();
@@ -232,6 +268,11 @@ internal static class LanLobbyMenu
         try
         {
             var result = await flow.Begin(screen.GetTree());
+            if (cancellation.IsCancellationRequested)
+            {
+                if (service.IsConnected) service.Disconnect(NetError.CancelledJoin, false);
+                return false;
+            }
             if (GetMenu(screen) == null || result.gameMode != GameMode.Standard || result.isCustom ||
                 result.joinResponse is not { } joinResponse)
             {
@@ -239,21 +280,24 @@ internal static class LanLobbyMenu
                 if (IsInstanceValid(status))
                     status.Text = Text("此入口用于加入尚未开局的标准局。要返回原座位，请使用重返上一局。",
                         "Join a standard room before it starts. Use Rejoin last run to return to your seat.");
-                return;
+                return false;
             }
 
             var lobby = menu.SubmenuStack.GetSubmenuType<NCharacterSelectScreen>();
             lobby.InitializeMultiplayerAsClient(service, joinResponse);
+            cancelNative.Dispose();
+            accepted?.Invoke(service);
             screen.VisibilityChanged -= CancelIfClosed;
             menu.SubmenuStack.Push(lobby);
             M0LiveCoordinator.AcceptNewLanLobby(service, initializer);
             M0LiveDiagnostics.UpdateRole("client");
             status.Text = string.Empty;
             M0LiveDiagnostics.WriteLine($"M4.LanClientOpened port={port}");
+            return true;
         }
         catch (ClientConnectionFailedException ex)
         {
-            if (GetMenu(screen) != null)
+            if (!cancellation.IsCancellationRequested && GetMenu(screen) != null)
             {
                 status.Text = Text("连接失败。请核对地址、端口和两端的模组版本。",
                     "Connection failed. Check the address, port and mod version on both computers.");
@@ -265,7 +309,8 @@ internal static class LanLobbyMenu
         catch (Exception ex)
         {
             if (service.IsConnected) service.Disconnect(NetError.InternalError, false);
-            if (IsInstanceValid(status)) status.Text = Text("无法加入房间，请重试。", "Could not join the room. Try again.");
+            if (!cancellation.IsCancellationRequested && IsInstanceValid(status))
+                status.Text = Text("无法加入房间，请重试。", "Could not join the room. Try again.");
             M0LiveDiagnostics.WriteLine($"M4.LanJoinFailed port={port} exception={ex.GetType().Name}");
         }
         finally
@@ -273,6 +318,7 @@ internal static class LanLobbyMenu
             if (IsInstanceValid(screen)) screen.VisibilityChanged -= CancelIfClosed;
             if (IsInstanceValid(join)) create.Disabled = join.Disabled = false;
         }
+        return false;
     }
 
     internal static string[] GetLocalIPv4Addresses() =>
@@ -284,7 +330,7 @@ internal static class LanLobbyMenu
     private static string GetSelectedBindAddress(OptionButton bind) =>
         bind.Selected < 0 ? LanEndpoint.AutomaticBindAddress : bind.GetItemMetadata(bind.Selected).AsString();
 
-    private static void ApplyLobbyTheme(PanelContainer panel)
+    internal static void ApplyLobbyTheme(PanelContainer panel)
     {
         var theme = new Theme { DefaultFontSize = 22 };
         if (NGame.Instance?.RootSceneContainer.CurrentScene is NMainMenu menu &&
@@ -313,6 +359,13 @@ internal static class LanLobbyMenu
     internal static void DriveTestMenu(string[] command)
     {
         if (command.Length < 2 || NGame.Instance?.RootSceneContainer.CurrentScene is not NMainMenu menu) return;
+#if BC_M5
+        if (command[1].StartsWith("m5_", StringComparison.Ordinal))
+        {
+            M5LobbyMenu.DriveTestMenu(menu, command);
+            return;
+        }
+#endif
         if (command[1] == "dismiss")
         {
             NModalContainer.Instance?.Clear();

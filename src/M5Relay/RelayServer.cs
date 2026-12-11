@@ -6,7 +6,8 @@ using System.Security.Cryptography;
 
 namespace BetterConnection.M5Relay;
 
-internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string ticketRoot, TimeSpan lifetime) : IDisposable
+internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string ticketRoot, TimeSpan lifetime,
+    int advertisedPort = 0) : IDisposable
 {
     private const int RoomLimit = 32;
     private readonly UdpClient _socket = new(bind);
@@ -14,26 +15,55 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
     private readonly byte[] _cookieKey = RandomNumberGenerator.GetBytes(RelayWire.KeySize);
     public IPEndPoint Endpoint => (IPEndPoint)_socket.Client.LocalEndPoint!;
 
+    public (RelayTicket Host, RelayTicket Guest) OpenManagedRoom()
+    {
+        var tickets = MakeRoom(renewable: true);
+        Register(tickets.Host, tickets.Guest);
+        return tickets;
+    }
+
+    public RelayTicket ReplaceGuest(Guid route)
+    {
+        if (!_rooms.TryGetValue(route, out var room) || !room.IsActive())
+            throw new InvalidOperationException("Relay route expired.");
+        return room.ReplaceGuest();
+    }
+
+    public void CloseRoute(Guid route) => _rooms.TryRemove(route, out _);
+
+    public bool HasLivePeer(Guid route, Role role) => _rooms.TryGetValue(route, out var room) && room.HasLivePeer(role);
+
+    public bool IsRouteActive(Guid route) => _rooms.TryGetValue(route, out var room) && room.IsActive();
+
     public string CreateRoom()
     {
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-        foreach (var item in _rooms)
-        {
-            if (item.Value.Expires <= now) _rooms.TryRemove(item.Key, out _);
-        }
-        if (_rooms.Count >= RoomLimit) throw new InvalidOperationException("The relay room limit was reached.");
-
-        Guid id = Guid.NewGuid();
-        var host = new RelayTicket(id, Role.Host, advertised.ToString(), Endpoint.Port,
-            now + lifetime, RandomNumberGenerator.GetBytes(RelayWire.KeySize));
-        var guest = host with { Role = Role.Guest, Key = RandomNumberGenerator.GetBytes(RelayWire.KeySize) };
-        string dir = Path.GetFullPath(Path.Combine(ticketRoot, id.ToString("N")));
+        var (host, guest) = MakeRoom();
+        string dir = Path.GetFullPath(Path.Combine(ticketRoot, host.Room.ToString("N")));
         if (OperatingSystem.IsWindows()) Directory.CreateDirectory(dir);
         else Directory.CreateDirectory(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         host.Write(Path.Combine(dir, "host.ticket"));
         guest.Write(Path.Combine(dir, "guest.ticket"));
-        if (!_rooms.TryAdd(id, new Room(host, guest, _cookieKey))) throw new InvalidOperationException("Duplicate room identifier.");
+        Register(host, guest);
         return dir;
+    }
+
+    private (RelayTicket Host, RelayTicket Guest) MakeRoom(bool renewable = false)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        foreach (var item in _rooms)
+        {
+            if (!item.Value.IsActive()) _rooms.TryRemove(item.Key, out _);
+        }
+        if (_rooms.Count >= RoomLimit) throw new InvalidOperationException("The relay room limit was reached.");
+        var host = new RelayTicket(Guid.NewGuid(), Role.Host, advertised.ToString(), advertisedPort == 0 ? Endpoint.Port : advertisedPort,
+            now + lifetime, RandomNumberGenerator.GetBytes(RelayWire.KeySize), renewable);
+        return (host, host with { Role = Role.Guest, Key = RandomNumberGenerator.GetBytes(RelayWire.KeySize) });
+    }
+
+    private void Register(RelayTicket host, RelayTicket guest)
+    {
+        if (!_rooms.TryAdd(host.Room, new Room(host, guest, _cookieKey, lifetime)))
+            throw new InvalidOperationException("Duplicate room identifier.");
     }
 
     public async Task RunAsync(CancellationToken cancellation)
@@ -45,7 +75,7 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
                 var packet = await _socket.ReceiveAsync(cancellation);
                 if (!RelayWire.TryReadHeader(packet.Buffer, out var header) ||
                     header.Kind is not (FrameKind.Hello or FrameKind.Confirm or FrameKind.Uplink) ||
-                    !_rooms.TryGetValue(header.Room, out var room) || room.Expires <= DateTimeOffset.UtcNow) continue;
+                    !_rooms.TryGetValue(header.Room, out var room) || !room.IsActive()) continue;
 
                 var route = room.Route(header, packet);
                 if (route is { } outgoing)
@@ -96,13 +126,36 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
         }
     }
 
-    private sealed class Room(RelayTicket host, RelayTicket guest, byte[] cookieKey)
+    private sealed class Room(RelayTicket host, RelayTicket guest, byte[] cookieKey, TimeSpan lifetime)
     {
         private const int PeerIdleMilliseconds = 8000;
         private readonly Peer _host = new(host);
-        private readonly Peer _guest = new(guest);
+        private Peer _guest = new(guest);
         private readonly object _state = new();
-        public DateTimeOffset Expires { get; } = host.Expires;
+        private long _lastVerified = Environment.TickCount64;
+
+        public bool IsActive() => host.Renewable
+            ? Environment.TickCount64 - Interlocked.Read(ref _lastVerified) < lifetime.TotalMilliseconds
+            : DateTimeOffset.UtcNow < host.Expires;
+
+        public RelayTicket ReplaceGuest()
+        {
+            lock (_state)
+            {
+                var ticket = _guest.Ticket with { Key = RandomNumberGenerator.GetBytes(RelayWire.KeySize) };
+                _guest = new Peer(ticket);
+                return ticket;
+            }
+        }
+
+        public bool HasLivePeer(Role role)
+        {
+            lock (_state)
+            {
+                Peer peer = role == Role.Host ? _host : _guest;
+                return peer.Endpoint != null && Environment.TickCount64 - peer.LastSeen < PeerIdleMilliseconds;
+            }
+        }
 
         public (IPEndPoint Endpoint, byte[] Bytes, int DataSize)? Route(Header header, UdpReceiveResult packet)
         {
@@ -110,11 +163,13 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
             {
                 Peer source = header.Role == Role.Host ? _host : _guest;
                 Peer target = header.Role == Role.Host ? _guest : _host;
-                if (source.Endpoint == null ? header.Kind == FrameKind.Uplink : !source.Endpoint.Equals(packet.RemoteEndPoint)) return null;
                 long now = Environment.TickCount64;
+                bool needsProof = !packet.RemoteEndPoint.Equals(source.Endpoint);
+                if (needsProof && (header.Kind == FrameKind.Uplink ||
+                    source.Endpoint != null && (!host.Renewable || now - source.LastSeen < 3000))) return null;
                 if (!RelayWire.Verify(packet.Buffer, source.Ticket.Key) || !source.SpendBudget(now, packet.Buffer.Length)) return null;
 
-                if (source.Endpoint == null)
+                if (needsProof)
                 {
                     long slot = now / 5000;
                     Span<byte> cookie = stackalloc byte[32];
@@ -133,8 +188,9 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
 
                 if (!source.Incoming.Accept(header.Sequence)) return null;
 
-                source.Endpoint ??= packet.RemoteEndPoint;
+                source.Endpoint = packet.RemoteEndPoint;
                 source.LastSeen = now;
+                Interlocked.Exchange(ref _lastVerified, now);
                 if (header.Kind is FrameKind.Hello or FrameKind.Confirm)
                 {
                     var ready = header with { Kind = FrameKind.Ready, Sequence = ++source.Outgoing };
@@ -182,11 +238,4 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
             }
         }
     }
-}
-
-internal static class UdpErrors
-{
-    public static bool IsTransient(SocketException ex) => ex.SocketErrorCode is
-        SocketError.ConnectionReset or SocketError.ConnectionRefused or SocketError.NetworkReset or SocketError.HostUnreachable or
-        SocketError.NetworkUnreachable or SocketError.MessageSize or SocketError.NoBufferSpaceAvailable;
 }
