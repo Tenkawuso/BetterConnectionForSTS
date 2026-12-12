@@ -43,6 +43,22 @@ internal static class RecoveryBanner
             "The host could not verify your restored state. Rejoin again or have the host continue from a checkpoint.");
     }
 
+    internal static void ShowRelayWaiting()
+    {
+        Show(Phase.Failed);
+        _failure = LanLobbyMenu.Text("等待房主从原检查点重开。房主上线后可点「重返上一局」。",
+            "Waiting for the host to open the original checkpoint. Rejoin when the host is online.");
+    }
+
+    internal static void ShowRelayExpired(bool host)
+    {
+        Show(Phase.Failed);
+        _failure = host
+            ? LanLobbyMenu.Text("中继座位记录已失效，无法发布这次续局。", "The relay seat records are no longer valid for this checkpoint.")
+            : LanLobbyMenu.Text("找不到有效的中继恢复记录，请与房主核对原对局。",
+                "No valid relay recovery record was found. Check the original run with the host.");
+    }
+
     public static void ShowFailure(NetError error)
     {
         Show(Phase.Failed);
@@ -92,6 +108,9 @@ internal static class RecoveryBanner
         layer.AddChild(panel);
         panel.AddChild(label);
         layer.AddChild(timer);
+#if BC_M5
+        if (M5.M5LobbyRuntime.Enabled) M5.RelayLatencyDisplay.Install(game);
+#endif
     }
 
     internal static void LogTestState()

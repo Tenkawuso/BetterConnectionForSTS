@@ -35,7 +35,7 @@ def count_mod_errors(output, logs):
 
 
 class UdpRelay:
-    def __init__(self, host_address, host_port, delay_seconds=0):
+    def __init__(self, host_address, host_port, delay_seconds=0, drop_packet=None):
         self.client_facing = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.client_facing.bind(('127.0.0.1', 0))
         self.port = self.client_facing.getsockname()[1]
@@ -46,6 +46,7 @@ class UdpRelay:
         self.stopping = threading.Event()
         self.dropped_packets = 0
         self.delay_seconds = delay_seconds
+        self.drop_packet = drop_packet
         self.thread = threading.Thread(target=self.forward, daemon=True)
         self.thread.start()
 
@@ -81,7 +82,7 @@ class UdpRelay:
                     else:
                         payload = route.recv(65535)
                         destination, target = self.client_facing, self.downstream[route]
-                    if self.blackout.is_set():
+                    if self.blackout.is_set() or (self.drop_packet and self.drop_packet(payload)):
                         self.dropped_packets += 1
                     elif self.delay_seconds:
                         pending.append((time.monotonic() + self.delay_seconds, destination, payload, target))
