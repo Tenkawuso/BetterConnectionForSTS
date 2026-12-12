@@ -1,4 +1,6 @@
 using System;
+using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -17,6 +19,23 @@ internal sealed class RelayBridge(RelayTicket ticket, int gamePort)
     private long _sentBytes;
     private long _deliveredPackets;
     private long _deliveredBytes;
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromMilliseconds(1500);
+    private static readonly TimeSpan SampleLifetime = TimeSpan.FromSeconds(4);
+    private readonly object _latency = new();
+    private ulong _pendingProbe;
+    private long _probeSent;
+    private long _lastPong;
+    private int _roundTripMilliseconds;
+
+    public int? RoundTripMilliseconds
+    {
+        get
+        {
+            lock (_latency)
+                return _lastPong != 0 && Stopwatch.GetElapsedTime(_lastPong) < SampleLifetime
+                    ? _roundTripMilliseconds : null;
+        }
+    }
 
     public async Task RunAsync(CancellationToken cancellation)
     {
@@ -52,8 +71,44 @@ internal sealed class RelayBridge(RelayTicket ticket, int gamePort)
     {
         using var heartbeat = new PeriodicTimer(TimeSpan.FromSeconds(1));
         var padding = new byte[RelayWire.CookieSize];
-        do { await SendAsync(relay, FrameKind.Hello, padding, token); }
+        do
+        {
+            await SendAsync(relay, FrameKind.Hello, padding, token);
+            if (ticket.Role == Role.Guest && _ready.Task.IsCompletedSuccessfully) await SendProbeAsync(relay, token);
+        }
         while (await heartbeat.WaitForNextTickAsync(token));
+    }
+
+    private async ValueTask SendProbeAsync(UdpClient relay, CancellationToken token)
+    {
+        ulong sequence;
+        lock (_latency)
+        {
+            if (_pendingProbe != 0 && Stopwatch.GetElapsedTime(_probeSent) < ProbeTimeout) return;
+            sequence = NextSequence();
+            _pendingProbe = sequence;
+            _probeSent = Stopwatch.GetTimestamp();
+        }
+        if (await SendFrameAsync(relay, new Header(FrameKind.Probe, ticket.Role, ticket.Room, sequence),
+                ReadOnlyMemory<byte>.Empty, token)) return;
+
+        lock (_latency)
+            if (_pendingProbe == sequence) _pendingProbe = 0;
+    }
+
+    private void RecordPong(ReadOnlySpan<byte> payload)
+    {
+        ulong echoed = BinaryPrimitives.ReadUInt64BigEndian(payload);
+        long now = Stopwatch.GetTimestamp();
+        lock (_latency)
+        {
+            if (_pendingProbe == 0 || echoed != _pendingProbe) return;
+            _pendingProbe = 0;
+            TimeSpan elapsed = Stopwatch.GetElapsedTime(_probeSent, now);
+            if (elapsed >= ProbeTimeout) return;
+            _roundTripMilliseconds = (int)Math.Round(elapsed.TotalMilliseconds);
+            _lastPong = now;
+        }
     }
 
     private async Task ReadGameAsync(UdpClient game, UdpClient relay, CancellationToken token)
@@ -89,12 +144,18 @@ internal sealed class RelayBridge(RelayTicket ticket, int gamePort)
             {
                 var data = await relay.ReceiveAsync(token);
                 if (!RelayWire.TryReadHeader(data.Buffer, out var header) || header.Room != ticket.Room || header.Role != ticket.Role ||
-                    header.Kind is not (FrameKind.Ready or FrameKind.Downlink or FrameKind.Challenge) || !RelayWire.Verify(data.Buffer, ticket.Key) ||
+                    header.Kind is not (FrameKind.Ready or FrameKind.Downlink or FrameKind.Challenge or FrameKind.Pong) || !RelayWire.Verify(data.Buffer, ticket.Key) ||
                     !seen.Accept(header.Sequence)) continue;
 
                 if (header.Kind == FrameKind.Challenge)
                 {
                     await SendAsync(relay, FrameKind.Confirm, RelayWire.Payload(data.Buffer).ToArray(), token);
+                    continue;
+                }
+
+                if (header.Kind == FrameKind.Pong)
+                {
+                    RecordPong(RelayWire.Payload(data.Buffer));
                     continue;
                 }
 
@@ -117,10 +178,13 @@ internal sealed class RelayBridge(RelayTicket ticket, int gamePort)
         }
     }
 
-    private async ValueTask<bool> SendAsync(UdpClient relay, FrameKind kind, ReadOnlyMemory<byte> payload, CancellationToken token)
+    private ulong NextSequence() => (ulong)Interlocked.Increment(ref _sequence);
+
+    private ValueTask<bool> SendAsync(UdpClient relay, FrameKind kind, ReadOnlyMemory<byte> payload, CancellationToken token) =>
+        SendFrameAsync(relay, new Header(kind, ticket.Role, ticket.Room, NextSequence()), payload, token);
+
+    private async ValueTask<bool> SendFrameAsync(UdpClient relay, Header header, ReadOnlyMemory<byte> payload, CancellationToken token)
     {
-        ulong seq = (ulong)Interlocked.Increment(ref _sequence);
-        var header = new Header(kind, ticket.Role, ticket.Room, seq);
         var bytes = RelayWire.Encode(header, ticket.Key, payload.Span);
         try
         {

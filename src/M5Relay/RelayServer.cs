@@ -29,7 +29,11 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
         return room.ReplaceGuest();
     }
 
-    public void CloseRoute(Guid route) => _rooms.TryRemove(route, out _);
+    public string? CloseRoute(Guid route, string reason) =>
+        _rooms.TryRemove(route, out var room) ? room.Close(reason) : null;
+
+    public (bool Active, bool HostOnline, bool Closed) RouteStatus(Guid route) =>
+        _rooms.TryGetValue(route, out var room) ? room.Status() : (false, false, true);
 
     public bool HasLivePeer(Guid route, Role role) => _rooms.TryGetValue(route, out var room) && room.HasLivePeer(role);
 
@@ -50,10 +54,7 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
     private (RelayTicket Host, RelayTicket Guest) MakeRoom(bool renewable = false)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        foreach (var item in _rooms)
-        {
-            if (!item.Value.IsActive()) _rooms.TryRemove(item.Key, out _);
-        }
+        ObserveRooms();
         if (_rooms.Count >= RoomLimit) throw new InvalidOperationException("The relay room limit was reached.");
         var host = new RelayTicket(Guid.NewGuid(), Role.Host, advertised.ToString(), advertisedPort == 0 ? Endpoint.Port : advertisedPort,
             now + lifetime, RandomNumberGenerator.GetBytes(RelayWire.KeySize), renewable);
@@ -64,9 +65,44 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
     {
         if (!_rooms.TryAdd(host.Room, new Room(host, guest, _cookieKey, lifetime)))
             throw new InvalidOperationException("Duplicate room identifier.");
+        ServerLog.Info($"Relay room created route={host.Room:N} mode={(host.Renewable ? "managed" : "standalone")}");
     }
 
-    public async Task RunAsync(CancellationToken cancellation)
+    public async Task RunAsync(CancellationToken cancellation, Action? observeDirectory = null)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        Task supervisor = MonitorRoomsAsync(observeDirectory, stop.Token);
+        try { await ReceiveAsync(stop.Token); }
+        finally
+        {
+            await stop.CancelAsync();
+            await supervisor;
+        }
+    }
+
+    private async Task MonitorRoomsAsync(Action? observeDirectory, CancellationToken cancellation)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellation))
+            {
+                ObserveRooms();
+                observeDirectory?.Invoke();
+            }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+    }
+
+    private void ObserveRooms()
+    {
+        foreach (var (id, room) in _rooms)
+        {
+            if (room.ObserveAndExpire()) _rooms.TryRemove(id, out _);
+        }
+    }
+
+    private async Task ReceiveAsync(CancellationToken cancellation)
     {
         while (!cancellation.IsCancellationRequested)
         {
@@ -74,7 +110,7 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
             {
                 var packet = await _socket.ReceiveAsync(cancellation);
                 if (!RelayWire.TryReadHeader(packet.Buffer, out var header) ||
-                    header.Kind is not (FrameKind.Hello or FrameKind.Confirm or FrameKind.Uplink) ||
+                    header.Kind is not (FrameKind.Hello or FrameKind.Confirm or FrameKind.Uplink or FrameKind.Probe) ||
                     !_rooms.TryGetValue(header.Room, out var room) || !room.IsActive()) continue;
 
                 var route = room.Route(header, packet);
@@ -96,7 +132,11 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
         foreach (var pair in _rooms) Console.WriteLine($"room={pair.Key:N} {pair.Value.Stats()}");
     }
 
-    public void Dispose() => _socket.Dispose();
+    public void Dispose()
+    {
+        foreach (Guid id in _rooms.Keys) CloseRoute(id, "shutdown");
+        _socket.Dispose();
+    }
 
     private sealed class Peer(RelayTicket ticket)
     {
@@ -133,19 +173,77 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
         private Peer _guest = new(guest);
         private readonly object _state = new();
         private long _lastVerified = Environment.TickCount64;
+        private string? _closureReason;
+        private bool _hostOnline;
+        private bool _guestOnline;
 
-        public bool IsActive() => host.Renewable
+        public bool ObserveAndExpire()
+        {
+            lock (_state)
+            {
+                if (IsClosed) return true;
+                if (!IsActive())
+                {
+                    Close("expired");
+                    return true;
+                }
+                ObservePeers(Environment.TickCount64);
+                return false;
+            }
+        }
+
+        private static bool Online(Peer peer, long now) =>
+            peer.Endpoint != null && now - peer.LastSeen < PeerIdleMilliseconds;
+
+        private void ObservePeers(long now)
+        {
+            if (IsClosed) return;
+            LogPeerChange(Online(_host, now), Online(_guest, now));
+        }
+
+        private void LogPeerChange(bool hostOnline, bool guestOnline)
+        {
+            if (hostOnline == _hostOnline && guestOnline == _guestOnline) return;
+            _hostOnline = hostOnline;
+            _guestOnline = guestOnline;
+            int online = (hostOnline ? 1 : 0) + (guestOnline ? 1 : 0);
+            ServerLog.Info($"Relay peers changed route={host.Room:N} online={online}/2 host={hostOnline} guest={guestOnline}");
+        }
+
+        public string Close(string reason)
+        {
+            lock (_state)
+            {
+                if (_closureReason is { } previous) return previous;
+                string actualReason = IsActive() ? reason : "expired";
+                Volatile.Write(ref _closureReason, actualReason);
+                LogPeerChange(hostOnline: false, guestOnline: false);
+                ServerLog.Info($"Relay room ended route={host.Room:N} reason={actualReason}");
+                return actualReason;
+            }
+        }
+
+        public bool IsClosed => Volatile.Read(ref _closureReason) != null;
+
+        public bool IsActive() => !IsClosed && (host.Renewable
             ? Environment.TickCount64 - Interlocked.Read(ref _lastVerified) < lifetime.TotalMilliseconds
-            : DateTimeOffset.UtcNow < host.Expires;
+            : DateTimeOffset.UtcNow < host.Expires);
 
         public RelayTicket ReplaceGuest()
         {
             lock (_state)
             {
+                if (IsClosed) throw new InvalidOperationException("Relay route expired.");
                 var ticket = _guest.Ticket with { Key = RandomNumberGenerator.GetBytes(RelayWire.KeySize) };
                 _guest = new Peer(ticket);
+                ObservePeers(Environment.TickCount64);
                 return ticket;
             }
+        }
+
+        public (bool Active, bool HostOnline, bool Closed) Status()
+        {
+            lock (_state) return (IsActive(), Online(_host, Environment.TickCount64), IsClosed);
         }
 
         public bool HasLivePeer(Role role)
@@ -153,7 +251,7 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
             lock (_state)
             {
                 Peer peer = role == Role.Host ? _host : _guest;
-                return peer.Endpoint != null && Environment.TickCount64 - peer.LastSeen < PeerIdleMilliseconds;
+                return !IsClosed && Online(peer, Environment.TickCount64);
             }
         }
 
@@ -161,11 +259,12 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
         {
             lock (_state)
             {
+                if (!IsActive()) return null;
                 Peer source = header.Role == Role.Host ? _host : _guest;
                 Peer target = header.Role == Role.Host ? _guest : _host;
                 long now = Environment.TickCount64;
                 bool needsProof = !packet.RemoteEndPoint.Equals(source.Endpoint);
-                if (needsProof && (header.Kind == FrameKind.Uplink ||
+                if (needsProof && (header.Kind is FrameKind.Uplink or FrameKind.Probe ||
                     source.Endpoint != null && (!host.Renewable || now - source.LastSeen < 3000))) return null;
                 if (!RelayWire.Verify(packet.Buffer, source.Ticket.Key) || !source.SpendBudget(now, packet.Buffer.Length)) return null;
 
@@ -188,9 +287,19 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
 
                 if (!source.Incoming.Accept(header.Sequence)) return null;
 
+                if (header.Kind == FrameKind.Probe)
+                {
+                    if (now - source.LastSeen >= PeerIdleMilliseconds) return null;
+                    Span<byte> echoed = stackalloc byte[RelayWire.ProbeSize];
+                    BinaryPrimitives.WriteUInt64BigEndian(echoed, header.Sequence);
+                    var pong = header with { Kind = FrameKind.Pong, Sequence = ++source.Outgoing };
+                    return (packet.RemoteEndPoint, RelayWire.Encode(pong, source.Ticket.Key, echoed), 0);
+                }
+
                 source.Endpoint = packet.RemoteEndPoint;
                 source.LastSeen = now;
                 Interlocked.Exchange(ref _lastVerified, now);
+                ObservePeers(now);
                 if (header.Kind is FrameKind.Hello or FrameKind.Confirm)
                 {
                     var ready = header with { Kind = FrameKind.Ready, Sequence = ++source.Outgoing };

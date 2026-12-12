@@ -1,9 +1,9 @@
 #if BC_M5
 using System;
 using System.IO;
+using System.Collections.Generic;
+using System.Linq;
 using System.Net.Http;
-using System.Net.Http.Json;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterConnection.GameAdapter.Diagnostics;
@@ -26,40 +26,29 @@ internal static class M5LobbyRuntime
 {
     public static readonly bool Enabled = File.Exists(Path.Combine(
         Path.GetDirectoryName(typeof(M5LobbyRuntime).Assembly.Location)!, "m5-lobby.enabled"));
-    private static readonly System.Net.Http.HttpClient Http = new(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
-        { Timeout = TimeSpan.FromSeconds(4) };
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static BridgeLease? _guestBridge;
+    private static NetClientGameService? _guestService;
+    public static bool HasGuestRelay => _guestBridge != null && _guestService?.IsConnected == true;
+    public static int? GuestRelayMilliseconds => HasGuestRelay ? _guestBridge?.RoundTripMilliseconds : null;
     private static HostPublication? _host;
-    private sealed record GuestRoute(string Service, Guid Room, string Recovery);
-    private sealed record HostRoute(string Service, string PublishKey, string Key, string Name, string Run);
+    private sealed record GuestRoute(string Service, Guid Room, string Recovery, string? Fingerprint = null, string Protocol = LobbyProtocol.Version);
+    private sealed record HostRoute(string Service, string PublishKey, string Key, string Name, string Run, string? Fingerprint = null, int Capacity = 2);
 
-    public static Uri ParseService(string address)
-    {
-        if (!Uri.TryCreate(address.Trim(), UriKind.Absolute, out var uri) ||
-            (uri.Scheme != "https" && (uri.Scheme != "http" || !uri.IsLoopback)) ||
-            uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0)
-            throw new ArgumentException("Use HTTPS or a loopback HTTP service address.");
-        return new Uri(uri.GetLeftPart(UriPartial.Path).TrimEnd('/') + "/");
-    }
+    public static bool IsCompatible(RoomListing room) => LobbyProtocol.IsCompatible(room.Game, room.Protocol);
 
-    public static async Task<RoomListing[]> ListAsync(Uri service, CancellationToken token) =>
-        await Http.GetFromJsonAsync<RoomListing[]>(new Uri(service, "rooms"), Json, token) ?? [];
-
-    public static bool IsCompatible(RoomListing room) => room.Game == LobbyProtocol.GameBuild && room.Protocol == LobbyProtocol.Version;
-
-    public static async Task<bool> JoinListedRoomAsync(Uri service, RoomListing room,
-        Func<ushort, Action<NetClientGameService>, Task<bool>> join, CancellationToken token)
+    public static async Task<bool> JoinListedRoomAsync(LobbyEndpoint endpoint, RoomListing room,
+        Func<ushort, ulong, Action<NetClientGameService>, Task<bool>> join, CancellationToken token)
     {
         if (!IsCompatible(room)) return false;
-        JoinedRoom joined = await IssueGuestRoute(service, room.Id, null, token);
+        ulong guestId = LanLobbyConnection.CreateGuestId();
+        JoinedRoom joined = await IssueGuestRoute(endpoint, room.Id, room.Protocol, null, guestId, token);
         BridgeLease bridge = await BridgeLease.StartAsync(joined.Route, 0, token);
         bool accepted = false;
         try
         {
-            accepted = await join(bridge.Port, connection =>
+            accepted = await join(bridge.Port, guestId, connection =>
             {
-                Save(GuestPath(connection.NetId), new GuestRoute(service.AbsoluteUri, room.Id, joined.Recovery));
+                Save(GuestPath(connection.NetId), new GuestRoute(endpoint.Address.AbsoluteUri, room.Id, joined.Recovery, endpoint.Fingerprint, room.Protocol));
                 TrackGuestBridge(connection, bridge);
             });
             if (!accepted) return false;
@@ -67,6 +56,7 @@ internal static class M5LobbyRuntime
             _guestBridge = bridge;
             previous?.Dispose();
             M0LiveDiagnostics.WriteLine("M5.ListJoinAccepted");
+            M0LiveDiagnostics.WriteLine($"M5.GuestRouteBound route={joined.Route.Room:N} port={bridge.Port}");
             return true;
         }
         finally
@@ -80,11 +70,19 @@ internal static class M5LobbyRuntime
         if (_guestBridge is { } bridge) TrackGuestBridge(service, bridge);
     }
 
-    private static void TrackGuestBridge(NetClientGameService service, BridgeLease bridge) => service.Disconnected += info =>
+    private static void TrackGuestBridge(NetClientGameService service, BridgeLease bridge)
     {
-        if (ReferenceEquals(_guestBridge, bridge)) _guestBridge = null;
-        _ = DisposeAfterDisconnectAsync(bridge);
-    };
+        _guestService = service;
+        service.Disconnected += info =>
+        {
+            if (ReferenceEquals(_guestBridge, bridge) && ReferenceEquals(_guestService, service))
+            {
+                _guestBridge = null;
+                _guestService = null;
+            }
+            _ = DisposeAfterDisconnectAsync(bridge);
+        };
+    }
 
     private static async Task DisposeAfterDisconnectAsync(BridgeLease bridge)
     {
@@ -100,8 +98,9 @@ internal static class M5LobbyRuntime
         string path = GuestPath(netId);
         if (!File.Exists(path) && !File.Exists(path + ".bak")) return initializer;
         var stored = Read<GuestRoute>(path) ?? throw new IOException("Lobby recovery token unavailable.");
-        var service = ParseService(stored.Service);
-        JoinedRoom joined = await IssueGuestRoute(service, stored.Room, stored.Recovery, CancellationToken.None);
+        var service = LobbyEndpoint.Restore(stored.Service, stored.Fingerprint);
+        if (!isCurrent()) return initializer;
+        JoinedRoom joined = await IssueGuestRoute(service, stored.Room, stored.Protocol, stored.Recovery, netId, CancellationToken.None);
         BridgeLease bridge = await BridgeLease.StartAsync(joined.Route, 0, CancellationToken.None);
         if (!isCurrent())
         {
@@ -109,28 +108,34 @@ internal static class M5LobbyRuntime
             return initializer;
         }
         var previous = _guestBridge;
+        _guestService = null;
         _guestBridge = bridge;
         previous?.Dispose();
-        M0LiveDiagnostics.WriteLine($"M5.GuestRouteRefreshed port={bridge.Port}");
+        M0LiveDiagnostics.WriteLine($"M5.GuestRouteRefreshed port={bridge.Port} route={joined.Route.Room:N}");
         return new ENetClientConnectionInitializer(netId, "127.0.0.1", bridge.Port);
     }
 
-    private static Task<JoinedRoom> IssueGuestRoute(Uri service, Guid room, string? recovery, CancellationToken token) =>
-        PostAsync<JoinedRoom>(service, $"routes/{room:D}/join",
-            new JoinRoom(LobbyProtocol.GameBuild, LobbyProtocol.Version, recovery), token);
-
-    public static void BeginHost(NetHostGameService service, Uri directory, string name, string publishKey,
-        Button? withdraw, Label? status, Func<int> rosterCount)
+    private static async Task<JoinedRoom> IssueGuestRoute(LobbyEndpoint endpoint, Guid room, string protocol, string? recovery, ulong peerId, CancellationToken token)
     {
-        BeginHost(service, new HostRoute(directory.AbsoluteUri, publishKey,
-            Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), name, ""),
-            listed: true, withdraw, status, rosterCount);
+        using var directory = new M5LobbyDirectory(endpoint);
+        return await directory.PostAsync<JoinedRoom>($"routes/{room:D}/join",
+            new JoinRoom(LobbyProtocol.GameBuild, protocol, recovery, peerId), token);
+    }
+
+    public static void BeginHost(NetHostGameService service, LobbyEndpoint directory, string name, string publishKey,
+        int capacity, Button? withdraw, Label? status, Func<ulong[]> roster)
+    {
+        BeginHost(service, new HostRoute(directory.Address.AbsoluteUri, publishKey,
+            Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), name, "", directory.Fingerprint, capacity),
+            listed: true, withdraw, status, roster);
     }
 
     public static void RestoreHost(NetHostGameService service, SerializableRun run)
     {
         if (!Enabled || Read<HostRoute>(HostPath) is not { } saved || saved.Run != RunStamp(run)) return;
-        BeginHost(service, saved, listed: false, null, null, null);
+        BeginHost(service, saved, listed: false, null, null,
+            () => run.Players.Where(player => player.NetId != service.NetId).Select(player => player.NetId).ToArray(),
+            fromCheckpoint: true);
         M0LiveDiagnostics.WriteLine("M5.HostCheckpointRouteRestored");
     }
 
@@ -143,10 +148,10 @@ internal static class M5LobbyRuntime
     }
 
     private static void BeginHost(NetHostGameService service, HostRoute route, bool listed, Button? withdraw,
-        Label? status, Func<int>? rosterCount)
+        Label? status, Func<ulong[]>? roster, bool fromCheckpoint = false)
     {
         _host?.Cancel();
-        _host = new HostPublication(service, route, listed, status, rosterCount);
+        _host = new HostPublication(service, route, listed, status, roster, fromCheckpoint);
         HostPublication owner = _host;
         if (withdraw != null) withdraw.Pressed += () => withdraw.Text = owner.ToggleListed()
             ? LanLobbyMenu.Text("从列表撤下", "Unlist room") : LanLobbyMenu.Text("重新发布", "Relist room");
@@ -155,15 +160,17 @@ internal static class M5LobbyRuntime
     }
 
     private sealed class HostPublication(NetHostGameService service, HostRoute route, bool listed, Label? status,
-        Func<int>? rosterCount)
+        Func<ulong[]>? roster, bool fromCheckpoint)
     {
         private readonly CancellationTokenSource _stop = new();
         private readonly Guid _instance = Guid.NewGuid();
-        private BridgeLease? _bridge;
+        private readonly Dictionary<Guid, HostBridge> _bridges = new();
+        private readonly HashSet<Guid> _repairs = [];
+        private bool IsMulti => route.Capacity > 2;
         private bool _listed = listed;
         private string _savedRun = route.Run;
         public bool ToggleListed() => _listed = !_listed;
-        public void StopBridge() => _bridge?.Dispose();
+        public void StopBridge() => _bridges.Values.FirstOrDefault(bridge => bridge.Lease != null)?.Lease?.Dispose();
         public void Cancel()
         {
             if (!_stop.IsCancellationRequested) _stop.Cancel();
@@ -186,40 +193,55 @@ internal static class M5LobbyRuntime
         public async Task RunAsync()
         {
             Guid id = Guid.Empty;
-            Guid transport = Guid.Empty;
             bool previouslyListed = false;
+            M5LobbyDirectory? directory = null;
             try
             {
-                Uri uri = ParseService(route.Service);
+                directory = new M5LobbyDirectory(LobbyEndpoint.Restore(route.Service, route.Fingerprint));
                 while (!_stop.IsCancellationRequested && service.IsConnected)
                 {
                     bool inRun = ReferenceEquals(RunManager.Instance?.NetService, service);
                     if (inRun) _listed = false;
-                    if (_bridge is { IsRunning: false })
+                    foreach (var (key, bridge) in _bridges.Where(entry => entry.Value.HasStopped).ToArray())
                     {
-                        _bridge.Dispose();
-                        _bridge = null;
-                        previouslyListed = false;
-                        M0LiveDiagnostics.WriteLine("M5.HostBridgeStopped");
+                        _bridges.Remove(key);
+                        if (bridge.Lease != null)
+                        {
+                            _repairs.Add(key);
+                            previouslyListed = false;
+                            M0LiveDiagnostics.WriteLine("M5.HostBridgeStopped");
+                        }
+                        bridge.Dispose();
                     }
-                    bool publish = _listed && _bridge != null;
-                    int players = inRun || (rosterCount?.Invoke() ?? 1) > 1 ? 2 : 1;
+                    bool publish = _listed && _bridges.Values.Count(bridge => bridge.Lease?.IsRunning == true) == route.Capacity - 1;
+                    ulong[]? inRunRoster = inRun
+                        ? RunManager.Instance?.DebugOnlyGetState()?.Players.Where(p => p.NetId != service.NetId).Select(p => p.NetId).ToArray()
+                        : null;
+                    ulong[] guests = inRunRoster ?? roster?.Invoke() ?? [];
+                    int players = IsMulti ? guests.Length + 1 : inRun || guests.Length > 0 ? 2 : 1;
                     try
                     {
                         // Let an in-flight publish settle before withdrawing its room on shutdown.
-                        Guid? repairRoute = _bridge == null && transport != Guid.Empty ? transport : null;
-                        HostedRoom room = await PublishAsync(uri, route, _instance, publish, players, open: id == Guid.Empty, repairRoute);
+                        string protocol = IsMulti ? LobbyProtocol.CheckpointVersion : LobbyProtocol.Version;
+                        Guid? repair = !IsMulti && _repairs.Count > 0 ? _repairs.First() : null;
+                        HostedRoom room = await directory.PostAsync<HostedRoom>("rooms/publish",
+                            new PublishRoom(route.PublishKey, route.Key, _instance, route.Name, LobbyProtocol.GameBuild,
+                                protocol, publish, players, id == Guid.Empty, repair, route.Capacity, IsMulti ? guests : null,
+                                inRun || fromCheckpoint, IsMulti ? _repairs.ToArray() : null,
+                                IsMulti && fromCheckpoint), CancellationToken.None);
                         id = room.Id;
                         if (_stop.IsCancellationRequested) break;
-                        if (_bridge == null || transport != room.Route.Room)
+                        _repairs.Clear();
+                        var routes = room.Routes ?? [room.Route];
+                        foreach (Guid stale in _bridges.Keys.Except(routes.Select(ticket => ticket.Room)).ToArray())
                         {
-                            _bridge?.Dispose();
-                            _bridge = null;
-                            _bridge = await BridgeLease.StartAsync(room.Route, LanLobbyConnection.GetHostEndpoint(service).Port, _stop.Token);
-                            transport = room.Route.Room;
-                            M0LiveDiagnostics.WriteLine("M5.HostRouteReady");
-                            if (_listed) continue;
+                            _bridges.Remove(stale, out var bridge);
+                            bridge?.Dispose();
                         }
+                        ushort port = LanLobbyConnection.GetHostEndpoint(service).Port;
+                        foreach (var ticket in routes)
+                            if (!_bridges.ContainsKey(ticket.Room))
+                                _bridges.Add(ticket.Room, new HostBridge(ticket, port));
                         if (room.Listed != previouslyListed)
                         {
                             M0LiveDiagnostics.WriteLine(room.Listed ? "M5.RoomPublished" : "M5.RoomWithdrawn");
@@ -236,8 +258,22 @@ internal static class M5LobbyRuntime
                             status.Text = LanLobbyMenu.Text("房间已由另一房主接管。", "Another host has taken ownership of the room.");
                         break;
                     }
+                    catch (HttpRequestException ex) when (IsMulti && ex.StatusCode == System.Net.HttpStatusCode.Gone)
+                    {
+                        M0LiveDiagnostics.WriteLine("M5.HostCheckpointRelayExpired");
+                        if (!_stop.IsCancellationRequested) RecoveryBanner.ShowRelayExpired(host: true);
+                        break;
+                    }
+                    catch (HttpRequestException ex) when (IsMulti && ex.StatusCode == System.Net.HttpStatusCode.Conflict)
+                    {
+                        M0LiveDiagnostics.WriteLine("M5.HostProtocolUnsupported");
+                        if (!_stop.IsCancellationRequested && status != null && GodotObject.IsInstanceValid(status))
+                            status.Text = LanLobbyMenu.Text("服务器不支持当前多人协议。请使用两人房或更新服务端。",
+                                "This server does not support the multiplayer protocol. Choose two seats or update the server.");
+                        break;
+                    }
                     catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or TimeoutException or IOException or
-                                               System.Net.Sockets.SocketException)
+                                               UnauthorizedAccessException or System.Net.Sockets.SocketException)
                     {
                         if (!_stop.IsCancellationRequested && status != null && GodotObject.IsInstanceValid(status))
                             status.Text = LanLobbyMenu.Text("目录或中继暂不可用，正在重试", "Directory or relay unavailable. Retrying.");
@@ -249,35 +285,58 @@ internal static class M5LobbyRuntime
             catch (Exception ex) { M0LiveDiagnostics.WriteLine($"M5.HostPublicationFailed error={ex.GetType().Name}"); }
             finally
             {
-                _bridge?.Dispose();
-                if (id != Guid.Empty)
+                foreach (var bridge in _bridges.Values) bridge.Dispose();
+                _bridges.Clear();
+                using (directory)
                 {
-                    var endpoint = new Uri(ParseService(route.Service), $"rooms/{id:D}/withdraw");
-                    await WithdrawAsync(endpoint, _instance);
+                    if (directory != null && id != Guid.Empty)
+                    {
+                        try { await directory.WithdrawAsync($"rooms/{id:D}/withdraw", new RoomOwner(route.Key, _instance)); }
+                        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException or UnauthorizedAccessException) { }
+                    }
                 }
             }
         }
+    }
 
-        private async Task WithdrawAsync(Uri endpoint, Guid instance)
+    private sealed class HostBridge : IDisposable
+    {
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Task<BridgeLease?> _startup;
+
+        public HostBridge(RelayTicket ticket, ushort port) => _startup = StartAsync(ticket, port);
+
+        public BridgeLease? Lease => _startup.IsCompletedSuccessfully ? _startup.Result : null;
+        public bool HasStopped => _startup.IsCompleted && Lease?.IsRunning != true;
+
+        private async Task<BridgeLease?> StartAsync(RelayTicket ticket, ushort port)
         {
             try
             {
-                using var response = await Http.PostAsJsonAsync(endpoint, new RoomOwner(route.Key, instance), Json);
+                BridgeLease lease = await BridgeLease.StartAsync(ticket, port, _stop.Token);
+                if (!_stop.IsCancellationRequested)
+                    M0LiveDiagnostics.WriteLine($"M5.HostRouteReady route={ticket.Room:N}");
+                return lease;
             }
-            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException) { }
+            catch (OperationCanceledException) when (_stop.IsCancellationRequested) { return null; }
+            catch (Exception ex)
+            {
+                M0LiveDiagnostics.WriteLine($"M5.HostRouteStartupFailed error={ex.GetType().Name}");
+                return null;
+            }
         }
-    }
 
-    private static Task<HostedRoom> PublishAsync(Uri service, HostRoute route, Guid instance, bool listed, int players, bool open, Guid? repairRoute) =>
-        PostAsync<HostedRoom>(service, "rooms/publish",
-            new PublishRoom(route.PublishKey, route.Key, instance, route.Name, LobbyProtocol.GameBuild, LobbyProtocol.Version, listed, players, open, repairRoute),
-            CancellationToken.None);
+        public void Dispose()
+        {
+            _stop.Cancel();
+            _ = DisposeWhenReadyAsync();
+        }
 
-    private static async Task<T> PostAsync<T>(Uri service, string endpoint, object data, CancellationToken token) where T : class
-    {
-        using var response = await Http.PostAsJsonAsync(new Uri(service, endpoint), data, Json, token);
-        response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<T>(Json, token) ?? throw new IOException("Invalid lobby response.");
+        private async Task DisposeWhenReadyAsync()
+        {
+            using (_stop)
+                (await _startup)?.Dispose();
+        }
     }
 
     private static string RunStamp(SerializableRun run) => $"{run.StartTime}:{run.SerializableRng.Seed}";
@@ -286,10 +345,11 @@ internal static class M5LobbyRuntime
     private static T? Read<T>(string path) => AtomicJsonStore.Load<T>(path, 1).Value;
     private static void Save<T>(string path, T data) => AtomicJsonStore.Save(path, 1, data);
 
-    private sealed class BridgeLease(CancellationTokenSource stop, ushort port, Task activity) : IDisposable
+    private sealed class BridgeLease(CancellationTokenSource stop, ushort port, Task activity, RelayBridge bridge) : IDisposable
     {
         private int _disposed;
-        public bool IsRunning => !activity.IsCompleted;
+        public bool IsRunning => Volatile.Read(ref _disposed) == 0 && !activity.IsCompleted;
+        public int? RoundTripMilliseconds => IsRunning ? bridge.RoundTripMilliseconds : null;
         public ushort Port { get; } = port;
         public void Dispose()
         {
@@ -315,7 +375,7 @@ internal static class M5LobbyRuntime
                     $"M5.BridgeFailed error={task.Exception?.GetBaseException().GetType().Name}"),
                     CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
                     TaskScheduler.Default);
-                return new BridgeLease(stop, checked((ushort)await bridge.Ready), activity);
+                return new BridgeLease(stop, checked((ushort)await bridge.Ready), activity, bridge);
             }
             catch
             {

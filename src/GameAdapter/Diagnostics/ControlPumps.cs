@@ -252,6 +252,11 @@ namespace BetterConnection.GameAdapter.Diagnostics
                 case "check_latency":
                     PeerLatencyDisplay.VerifyRenderedLatency();
                     break;
+#if BC_M5
+                case "check_relay_latency":
+                    M5.RelayLatencyDisplay.LogTestState();
+                    break;
+#endif
                 case "check_recovery_banner":
                     RecoveryBanner.LogTestState();
                     break;

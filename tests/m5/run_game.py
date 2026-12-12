@@ -37,8 +37,10 @@ def fight_to_rewards(seats, offsets):
             if (fighting, side, ended, phase) != ('True', 'Player', 'False', 'PlayPhase'):
                 continue
             hand = pulse_until(f'{seat.role} combat hand', [seat], 'dump_state', lambda: seat.match(
-                r'Snapshot\[ManualDump\].*focus=(\d+) .*inCombat=True.*\| P\(\1\):[^|]*?hand=\[([^\]]*)\]', offset))
-            cards = {item.split('#', 1)[0] for item in hand[1].split(',')}
+                r'Snapshot\[ManualDump\].*focus=(\d+) .*inCombat=(True|False).*\| P\(\1\):[^|]*?hand=\[([^\]]*)\]', offset))
+            if hand[1] == 'False':
+                continue
+            cards = {item.split('#', 1)[0] for item in hand[2].split(',')}
             card = next((name for name, cost in priorities[seat.role] if name in cards and int(energy) >= cost), None)
             if card is None:
                 seat.send('end_turn')
@@ -48,13 +50,13 @@ def fight_to_rewards(seats, offsets):
                     rf'Snapshot\[PlayCard\.Finish\.{card}\]', offset), timeout=12)
         if len(winners) == len(seats):
             break
-    assert len(winners) == len(seats), 'Both game instances must reach native battle rewards'
+    assert len(winners) == len(seats), 'All game instances must reach native battle rewards'
 
     def matching_rewards():
         digests = [seat.match(r'Rewards\.FixtureDigest value=(\w+)', offsets[seat]) for seat in seats]
         return digests[0] if digests[0] and len(set(digests)) == 1 else None
 
-    return pulse_until('identical native reward snapshot on both peers', seats, 'dump_reward_fixture', matching_rewards)
+    return pulse_until('identical native reward snapshot on all peers', seats, 'dump_reward_fixture', matching_rewards)
 
 
 def main():
@@ -72,7 +74,8 @@ def main():
     host = Seat(output / 'host', args.game.resolve(), args.template, 'host')
     client = Seat(output / 'guest', args.game.resolve(), args.template, 'client')
     seats = [host, client]
-    report = {'game': 'v0.114.0 / a7b9a9c0', 'mode': 'relay' if args.relay else 'direct',
+    build = json.loads((args.game / 'release_info.json').read_text(encoding='utf-8-sig'))
+    report = {'game': f"{build['version']} / {build['commit']}", 'mode': 'relay' if args.relay else 'direct',
               'sameWindowsMachine': True, 'ordinaryLanMenu': True, 'realSteam': False}
 
     try:

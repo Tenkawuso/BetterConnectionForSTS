@@ -165,7 +165,7 @@ internal static class LanLobbyMenu
         if (M5LobbyRuntime.Enabled)
         {
             M5LobbyMenu.Attach(margin, fields, __instance,
-                (directory, room, publishKey, report) =>
+                (directory, room, publishKey, seats, report) =>
                 {
                     if (GetMenu(__instance) is not { } menu || !SavePlayerName()) return;
                     if (!LanEndpoint.TryParsePort(port.Text, out ushort hostPort))
@@ -174,12 +174,12 @@ internal static class LanLobbyMenu
                         return;
                     }
                     StartHost(menu, hostPort, LanEndpoint.LoopbackAddress, report,
-                        (service, lobby) => M5LobbyMenu.AddHostControls(lobby, service, directory, room, publishKey));
+                        (service, lobby) => M5LobbyMenu.AddHostControls(lobby, service, directory, room, publishKey, seats), seats);
                 },
-                (joinPort, statusLabel, openButton, joinButton, accepted, token) =>
+                (joinPort, guestId, statusLabel, openButton, joinButton, accepted, token) =>
                     GetMenu(__instance) is { } menu && SavePlayerName()
                         ? JoinAsync(menu, __instance, LanEndpoint.LoopbackAddress, joinPort, statusLabel,
-                            openButton, joinButton, accepted, token)
+                            openButton, joinButton, accepted, token, guestId)
                         : Task.FromResult(false));
         }
 #endif
@@ -201,7 +201,7 @@ internal static class LanLobbyMenu
         NGame.Instance?.RootSceneContainer.CurrentScene is NMainMenu menu && menu.SubmenuStack.Peek() == screen ? menu : null;
 
     private static void StartHost(NMainMenu menu, ushort port, string bindAddress, Action<string> displayError,
-        Action<NetHostGameService, NCharacterSelectScreen>? opened = null)
+        Action<NetHostGameService, NCharacterSelectScreen>? opened = null, int? lobbyCapacity = null)
     {
         if (M0LiveCoordinator.IsClientJoinInProgress)
         {
@@ -217,7 +217,7 @@ internal static class LanLobbyMenu
             return;
         }
         var service = new NetHostGameService(PeerVersionInfo.LocalDefault());
-        int capacity = HostCapacitySettings.ConfiguredCapacity;
+        int capacity = lobbyCapacity ?? HostCapacitySettings.ConfiguredCapacity;
         if (LanLobbyConnection.StartHost(service, port, bindAddress, capacity) is { } error)
         {
             displayError(Text($"无法监听 UDP {port}。请检查所选地址和端口占用。",
@@ -247,7 +247,7 @@ internal static class LanLobbyMenu
 
     private static async Task<bool> JoinAsync(NMainMenu menu, NMultiplayerSubmenu screen, string host, ushort port,
         Label status, Button create, Button join, Action<NetClientGameService>? accepted = null,
-        CancellationToken cancellation = default)
+        CancellationToken cancellation = default, ulong? guestId = null)
     {
         if (M0LiveCoordinator.IsClientJoinInProgress)
         {
@@ -256,7 +256,7 @@ internal static class LanLobbyMenu
         }
         create.Disabled = join.Disabled = true;
         status.Text = Text("正在连接…", "Connecting…");
-        var initializer = LanLobbyConnection.CreateFirstJoin(host, port);
+        var initializer = LanLobbyConnection.CreateFirstJoin(host, port, guestId);
         var service = new NetClientGameService(PeerVersionInfo.LocalDefault());
         var flow = new JoinFlow(service, initializer);
         using var cancelNative = cancellation.Register(() => flow.CancelToken.Cancel());

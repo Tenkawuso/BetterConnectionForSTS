@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using BetterConnection.M5Relay;
@@ -22,7 +23,21 @@ try
     }
 
 #if BC_M5_LOBBY
-    if (args is ["serve-lobby", var state, ..] && args.Length <= 8)
+    if (args is ["export-invite", var invitationState, var outputPath, var name, var endpoint])
+    {
+        PrivateLobbyIdentity.Export(invitationState, outputPath, name, endpoint);
+        Console.WriteLine("Private invitation saved.");
+        return 0;
+    }
+
+    if (args is ["export-host", var hostState, var hostOutput, var hostName, var hostEndpoint])
+    {
+        PrivateLobbyIdentity.ExportHost(hostState, hostOutput, hostName, hostEndpoint);
+        Console.WriteLine("Host invitation and publish ticket saved.");
+        return 0;
+    }
+
+    if (args is ["serve-lobby" or "serve-private-lobby", var state, ..] && args.Length <= 8)
     {
         int http = args.Length > 2 ? ParseInt(args[2], 0, 65535) : 25568;
         int udp = args.Length > 3 ? ParseInt(args[3], 0, 65535) : 25566;
@@ -31,16 +46,28 @@ try
         if (address.Equals(IPAddress.Any) || advertised.Equals(IPAddress.Any)) return 2;
         int advertisedPort = args.Length > 6 ? ParseInt(args[6], 0, 65535) : 0;
         int idleSeconds = args.Length > 7 ? ParseInt(args[7], 5, 86400) : 21600;
+        bool privateMode = args[0] == "serve-private-lobby";
+        if (privateMode) state = Path.GetFullPath(state);
+        using var stateLock = PrivateLobbyIdentity.LockState(state, privateMode);
+        if (!privateMode && PrivateLobbyIdentity.IsPrivate(state))
+        {
+            Console.Error.WriteLine("This state directory requires serve-private-lobby.");
+            return 2;
+        }
+        using var identity = privateMode ? new PrivateLobbyIdentity(state, address, advertised) : null;
         using var server = new RelayServer(new IPEndPoint(address, udp), advertised, state, TimeSpan.FromSeconds(idleSeconds), advertisedPort);
-        await using var directory = new LobbyServer(server, state, http);
+        await using var directory = new LobbyServer(server, state, http, identity == null ? IPAddress.Loopback : address, identity);
         await directory.StartAsync(shutdown.Token);
         Console.WriteLine($"listening={server.Endpoint}");
         _ = Task.Run(() => LobbyControlsAsync(directory, server, shutdown));
-        await server.RunAsync(shutdown.Token);
+        await server.RunAsync(shutdown.Token, directory.ObserveRooms);
         return 0;
     }
 
     Console.Error.WriteLine("serve-lobby <private-state-directory> [http-port [udp-port [bind-ipv4 [advertised-ipv4 [advertised-udp-port [idle-seconds]]]]]]");
+    Console.Error.WriteLine("serve-private-lobby <private-state-directory> [https-port [udp-port [bind-ipv4 [advertised-ipv4 [advertised-udp-port [idle-seconds]]]]]]");
+    Console.Error.WriteLine("export-invite <private-state-directory> <output.m5invite> <server-name> <public-ipv4:tcp-port>");
+    Console.Error.WriteLine("export-host <private-state-directory> <new-output-directory> <server-name> <public-ipv4:tcp-port>");
 #else
     if (args is ["serve", var folder, ..] && args.Length <= 6)
     {
@@ -80,11 +107,19 @@ catch (SocketException ex)
     Console.Error.WriteLine($"UDP setup or communication failed ({ex.SocketErrorCode}).");
     return 1;
 }
-catch (Exception ex) when (ex is ArgumentException or IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
+#if BC_M5_LOBBY
+catch (PrivateLobbyIdentity.UnsupportedStorageException ex)
+{
+    Console.Error.WriteLine(ex.Message);
+    return 1;
+}
+#endif
+catch (Exception ex) when (ex is ArgumentException or IOException or InvalidDataException or JsonException or UnauthorizedAccessException or CryptographicException)
 {
     Console.Error.WriteLine("Check arguments, ticket role and expiration, and access to the ticket directory.");
     return 1;
 }
+finally { await ServerLog.FinishAsync(); }
 
 static IPAddress ParseIpv4(string text) => IPAddress.TryParse(text, out var address) &&
     address.AddressFamily == AddressFamily.InterNetwork ? address : throw new ArgumentException("Expected IPv4.");
@@ -128,9 +163,10 @@ static async Task LobbyControlsAsync(LobbyServer lobby, RelayServer relay, Cance
             {
                 case "directory-stop": await lobby.StopAsync(); break;
                 case "directory-start": await lobby.StartAsync(shutdown.Token); break;
+                case "rotate-invites": lobby.RotateInvites(); break;
                 case "stats": relay.LogStats(); break;
                 case "quit": await shutdown.CancelAsync(); return;
-                default: Console.WriteLine("Commands: directory-stop, directory-start, stats, quit"); break;
+                default: Console.WriteLine("Commands: directory-stop, directory-start, rotate-invites, stats, quit"); break;
             }
         }
     }

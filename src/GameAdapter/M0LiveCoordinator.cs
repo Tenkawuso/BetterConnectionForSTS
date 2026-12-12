@@ -745,7 +745,17 @@ namespace BetterConnection.GameAdapter
                                 M5.M5LobbyRuntime.TrackRefreshedGuest(relayedClient);
                         }
                     }
-                    catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or IOException or
+                    catch (System.Net.Http.HttpRequestException ex) when (IsCurrent() &&
+                        ex.StatusCode is System.Net.HttpStatusCode.Locked or System.Net.HttpStatusCode.Gone)
+                    {
+                        bool waiting = ex.StatusCode == System.Net.HttpStatusCode.Locked;
+                        M0LiveDiagnostics.WriteLine(waiting ? "M5.GuestWaitingForCheckpointHost" : "M5.GuestCheckpointRelayExpired");
+                        if (waiting) RecoveryBanner.ShowRelayWaiting();
+                        else RecoveryBanner.ShowRelayExpired(host: false);
+                        retry = waiting;
+                        return;
+                    }
+                    catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException or
                                                TimeoutException or OperationCanceledException or System.Net.Sockets.SocketException)
                     {
                         M0LiveDiagnostics.WriteLine($"M5.GuestRouteUnavailable error={ex.GetType().Name}");
