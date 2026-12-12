@@ -202,6 +202,13 @@ def main():
             assert (license_dir / "DOTNET-LICENSE.TXT").is_file()
             assert all((license_dir / f"{name}-THIRD-PARTY-NOTICES.TXT").is_file()
                        for name in report["build"]["frameworks"])
+            settings = json.loads((install / "server.json").read_text(encoding="utf-8"))
+            assert settings["ListenAddress"] == LOOPBACK and settings["StateDirectory"] == "private"
+            assert (install / "Server.md").is_file() and not (install / "private").exists()
+            if not windows:
+                launcher = install / "start.sh"
+                assert launcher.stat().st_mode & 0o111 and launcher.read_bytes().startswith(b"#!/bin/sh\n")
+                assert not any((install / name).exists() for name in ("compose.yaml", "m5-lobby.service"))
             binary = install / (f"{SERVER}.exe" if windows else SERVER)
             smoke(binary, root, windows, report)
         report["passed"] = True

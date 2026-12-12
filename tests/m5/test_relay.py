@@ -30,7 +30,7 @@ def wait_for(predicate, message, timeout=10):
 class Process:
     def __init__(self, binary, folder, name, *args, cwd=None):
         self.log_path = folder / f'{name}.log'
-        self.service = args[0] in ('serve', 'serve-lobby', 'serve-private-lobby')
+        self.service = not args or args[0] in ('serve', 'serve-lobby', 'serve-private-lobby') or str(args[0]).startswith('--')
         launcher = ['dotnet', str(binary)] if Path(binary).suffix.lower() == '.dll' else [str(binary)]
         with self.log_path.open('wb') as stream:
             self.process = subprocess.Popen([*launcher, *map(str, args)], cwd=cwd, stdin=subprocess.PIPE,

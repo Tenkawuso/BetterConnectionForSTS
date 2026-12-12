@@ -1,0 +1,22 @@
+[Unit]
+Description=Better Connection private lobby
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=m5-lobby
+StateDirectory=m5-lobby
+StateDirectoryMode=0700
+WorkingDirectory=/opt/m5-lobby
+ExecStart=/opt/m5-lobby/BetterConnection.M5Lobby --config /etc/m5-lobby/server.json --StateDirectory /var/lib/m5-lobby
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

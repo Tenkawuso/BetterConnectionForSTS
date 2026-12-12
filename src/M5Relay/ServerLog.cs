@@ -10,6 +10,41 @@ internal static class ServerLog
     });
     private static readonly Task Writer = Task.Run(WriteEventsAsync);
     private static int _dropped;
+    private static string? _file;
+    private static int _limit, _backups;
+
+    public static void EnableFiles(string state, int limit, int backups)
+    {
+        _limit = limit;
+        _backups = backups;
+        _file = Path.Combine(state, "server.log");
+    }
+
+    private static void WriteLine(string message)
+    {
+        if (_file is { } path)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                if (info.Exists && info.Length + System.Text.Encoding.UTF8.GetByteCount(message + Environment.NewLine) > _limit)
+                {
+                    for (int i = _backups; i > 0; i--)
+                    {
+                        string source = i == 1 ? path : $"{path}.{i - 1}";
+                        if (File.Exists(source)) File.Move(source, $"{path}.{i}", overwrite: true);
+                    }
+                }
+                File.AppendAllText(path, message + Environment.NewLine);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _file = null;
+                Console.Error.WriteLine(Format("WARN", "File log unavailable. Continuing with console logging."));
+            }
+        }
+        Console.WriteLine(message);
+    }
 
     public static void Info(string message) => Enqueue("INFO", message);
     public static void Warn(string message) => Enqueue("WARN", message);
@@ -29,8 +64,8 @@ internal static class ServerLog
             await foreach (string message in Events.Reader.ReadAllAsync())
             {
                 int dropped = Interlocked.Exchange(ref _dropped, 0);
-                if (dropped != 0) Console.WriteLine(Format("WARN", $"Skipped {dropped} service events while the console was busy"));
-                Console.WriteLine(message);
+                if (dropped != 0) WriteLine(Format("WARN", $"Skipped {dropped} service events while the console was busy"));
+                WriteLine(message);
             }
         }
         catch (IOException) { Events.Writer.TryComplete(); }

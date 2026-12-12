@@ -1,0 +1,14 @@
+{
+  "StateDirectory": "private",
+  "ListenAddress": "127.0.0.1",
+  "HttpsPort": 25568,
+  "RelayPort": 25566,
+  "AdvertisedAddress": null,
+  "AdvertisedRelayPort": null,
+  "IdleSeconds": 21600,
+  "MaxRooms": 32,
+  "MaxPlayersPerRoom": 8,
+  "StatsIntervalSeconds": 60,
+  "LogMaxBytes": 4194304,
+  "LogBackups": 3
+}

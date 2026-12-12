@@ -15,6 +15,12 @@ RUNTIMES = ("win-x64", "linux-x64")
 SERVER = "BetterConnection.M5Lobby"
 START_GUIDE = """# Better Connection for STS lobby server
 
+Quick start: extract to a writable directory. Double-click BetterConnection.M5Lobby.exe
+or run ./start.sh on Linux with GNU screen. Use screen -r m5-lobby to attach. Edit server.json beside it for private HTTPS
+and relay settings. See Server.md for upgrades, statistics and service examples.
+Preserve private/ and your configuration when upgrading.
+
+Legacy positional mode ignores server.json.
 Extract the archive into a new directory. Start the native executable from a
 terminal. The example binds the directory and UDP relay to IPv4 loopback.
 The state directory is private and is resolved relative to the working directory.
@@ -110,7 +116,7 @@ def archive_publish(publish_dir, out, runtime):
                 entry = package.gettarinfo(path, path.relative_to(publish_dir).as_posix())
                 entry.uid = entry.gid = 0
                 entry.uname = entry.gname = "root"
-                entry.mode = 0o755 if path.name in (SERVER, "createdump") else 0o644
+                entry.mode = 0o755 if path.name in (SERVER, "createdump", "start.sh") else 0o644
                 with path.open("rb") as stream:
                     package.addfile(entry, stream)
     with archive.open("rb") as stream:
@@ -145,6 +151,11 @@ def main():
             (publish_dir / "LICENSE").write_bytes((ROOT / "LICENSE").read_bytes())
             (publish_dir / "README-server.md").write_text(START_GUIDE, encoding="utf-8")
             (publish_dir / "M5-private-invite.md").write_bytes((ROOT / "docs/M5-private-invite.md").read_bytes())
+            deploy = ROOT / "scripts/m5/deploy"
+            (publish_dir / "server.json").write_bytes((deploy / "server.example.json").read_bytes())
+            (publish_dir / "Server.md").write_bytes((ROOT / "docs/Server.md").read_bytes())
+            if runtime == "linux-x64":
+                (publish_dir / "start.sh").write_bytes((deploy / "start.sh").read_bytes().replace(b"\r\n", b"\n"))
             build = {**provenance, "runtimeIdentifier": runtime, "frameworks": frameworks}
             (publish_dir / "server-build.json").write_text(json.dumps(build, indent=2) + "\n", encoding="utf-8")
             records[runtime] = {**archive_publish(publish_dir, out, runtime), "frameworks": frameworks}

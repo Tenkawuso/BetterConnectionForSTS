@@ -9,6 +9,15 @@ namespace BetterConnection.M5Relay;
 internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string ticketRoot, TimeSpan lifetime,
     int advertisedPort = 0) : IDisposable
 {
+    private readonly long _started = Environment.TickCount64;
+    private long _received, _sent;
+
+    public string TrafficSummary()
+    {
+        int online = _rooms.Values.Count(room => room.BothOnline());
+        return $"onlineRoutes={online} udpRxBytes={Interlocked.Read(ref _received)} udpTxBytes={Interlocked.Read(ref _sent)} uptimeSeconds={(Environment.TickCount64 - _started) / 1000}";
+    }
+
     private const int RoomLimit = 32;
     private readonly UdpClient _socket = new(bind);
     private readonly ConcurrentDictionary<Guid, Room> _rooms = new();
@@ -109,6 +118,7 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
             try
             {
                 var packet = await _socket.ReceiveAsync(cancellation);
+                Interlocked.Add(ref _received, packet.Buffer.Length);
                 if (!RelayWire.TryReadHeader(packet.Buffer, out var header) ||
                     header.Kind is not (FrameKind.Hello or FrameKind.Confirm or FrameKind.Uplink or FrameKind.Probe) ||
                     !_rooms.TryGetValue(header.Room, out var room) || !room.IsActive()) continue;
@@ -116,7 +126,8 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
                 var route = room.Route(header, packet);
                 if (route is { } outgoing)
                 {
-                    await _socket.SendAsync(outgoing.Bytes, outgoing.Endpoint, cancellation);
+                    int sent = await _socket.SendAsync(outgoing.Bytes, outgoing.Endpoint, cancellation);
+                    Interlocked.Add(ref _sent, sent);
                     if (outgoing.DataSize != 0) room.CountForwarded(header.Role, outgoing.DataSize);
                 }
             }
@@ -238,6 +249,15 @@ internal sealed class RelayServer(IPEndPoint bind, IPAddress advertised, string 
                 _guest = new Peer(ticket);
                 ObservePeers(Environment.TickCount64);
                 return ticket;
+            }
+        }
+
+        public bool BothOnline()
+        {
+            lock (_state)
+            {
+                long now = Environment.TickCount64;
+                return IsActive() && Online(_host, now) && Online(_guest, now);
             }
         }
 

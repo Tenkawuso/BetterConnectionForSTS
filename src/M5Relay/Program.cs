@@ -37,6 +37,25 @@ try
         return 0;
     }
 
+    ServerOptions? config = null;
+    if (args.Length == 0 || args[0].StartsWith("--"))
+    {
+        try
+        {
+            config = ServerOptions.Load(args);
+            var bindAddress = ServerOptions.Address(config.ListenAddress);
+            var external = ServerOptions.Address(config.AdvertisedAddress ?? config.ListenAddress);
+            args = ["serve-private-lobby", config.StateDirectory, config.HttpsPort.ToString(),
+                config.RelayPort.ToString(), bindAddress.ToString(), external.ToString(),
+                (config.AdvertisedRelayPort ?? config.RelayPort).ToString(), config.IdleSeconds.ToString()];
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or ArgumentException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine("Invalid server configuration. Check server.json, --config and --Field value pairs.");
+            return 2;
+        }
+    }
+
     if (args is ["serve-lobby" or "serve-private-lobby", var state, ..] && args.Length <= 8)
     {
         int http = args.Length > 2 ? ParseInt(args[2], 0, 65535) : 25568;
@@ -48,22 +67,53 @@ try
         int idleSeconds = args.Length > 7 ? ParseInt(args[7], 5, 86400) : 21600;
         bool privateMode = args[0] == "serve-private-lobby";
         if (privateMode) state = Path.GetFullPath(state);
+        if (config != null)
+        {
+            // Reject an occupied TCP port before creating or updating private state.
+            using var probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            try { probe.Bind(new IPEndPoint(address, http)); }
+            catch (SocketException)
+            {
+                Console.Error.WriteLine($"Directory TCP listener failed. Check bind address and port {http}.");
+                return 1;
+            }
+        }
+        using var server = new RelayServer(new IPEndPoint(address, udp), advertised, state, TimeSpan.FromSeconds(idleSeconds), advertisedPort);
         using var stateLock = PrivateLobbyIdentity.LockState(state, privateMode);
         if (!privateMode && PrivateLobbyIdentity.IsPrivate(state))
         {
             Console.Error.WriteLine("This state directory requires serve-private-lobby.");
             return 2;
         }
+        if (config != null) ServerLog.EnableFiles(state, config.LogMaxBytes, config.LogBackups);
         using var identity = privateMode ? new PrivateLobbyIdentity(state, address, advertised) : null;
-        using var server = new RelayServer(new IPEndPoint(address, udp), advertised, state, TimeSpan.FromSeconds(idleSeconds), advertisedPort);
-        await using var directory = new LobbyServer(server, state, http, identity == null ? IPAddress.Loopback : address, identity);
-        await directory.StartAsync(shutdown.Token);
+        await using var directory = new LobbyServer(server, state, http, identity == null ? IPAddress.Loopback : address, identity, config);
+        try { await directory.StartAsync(shutdown.Token); }
+        catch (IOException)
+        {
+            Console.Error.WriteLine($"Directory TCP listener failed. Check bind address and port {http}.");
+            return 1;
+        }
         Console.WriteLine($"listening={server.Endpoint}");
         _ = Task.Run(() => LobbyControlsAsync(directory, server, shutdown));
-        await server.RunAsync(shutdown.Token, directory.ObserveRooms);
+        if (config != null) ServerLog.Info("Private lobby started. Commands: stats, rotate-invites, quit");
+        long nextStats = 0;
+        void Observe()
+        {
+            directory.ObserveRooms();
+            if (config is { StatsIntervalSeconds: > 0 } && Environment.TickCount64 >= nextStats)
+            {
+                directory.LogSummary();
+                nextStats = Environment.TickCount64 + config.StatsIntervalSeconds * 1000L;
+            }
+        }
+        try { await server.RunAsync(shutdown.Token, Observe); }
+        catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { }
+        if (config != null) ServerLog.Info("Private lobby stopped");
         return 0;
     }
 
+    Console.Error.WriteLine("[--config server.json] [--HttpsPort 25568] [--RelayPort 25566] [--StateDirectory private]");
     Console.Error.WriteLine("serve-lobby <private-state-directory> [http-port [udp-port [bind-ipv4 [advertised-ipv4 [advertised-udp-port [idle-seconds]]]]]]");
     Console.Error.WriteLine("serve-private-lobby <private-state-directory> [https-port [udp-port [bind-ipv4 [advertised-ipv4 [advertised-udp-port [idle-seconds]]]]]]");
     Console.Error.WriteLine("export-invite <private-state-directory> <output.m5invite> <server-name> <public-ipv4:tcp-port>");
@@ -164,7 +214,7 @@ static async Task LobbyControlsAsync(LobbyServer lobby, RelayServer relay, Cance
                 case "directory-stop": await lobby.StopAsync(); break;
                 case "directory-start": await lobby.StartAsync(shutdown.Token); break;
                 case "rotate-invites": lobby.RotateInvites(); break;
-                case "stats": relay.LogStats(); break;
+                case "stats": lobby.LogSummary(); relay.LogStats(); break;
                 case "quit": await shutdown.CancelAsync(); return;
                 default: Console.WriteLine("Commands: directory-stop, directory-start, rotate-invites, stats, quit"); break;
             }

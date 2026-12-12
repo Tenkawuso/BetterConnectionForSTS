@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging;
 
 namespace BetterConnection.M5Relay;
 
-internal sealed class LobbyCatalog(RelayServer relay, string state, byte[] publishKey)
+internal sealed class LobbyCatalog(RelayServer relay, string state, byte[] publishKey, ServerOptions? options)
 {
     private readonly object _gate = new();
     private readonly Dictionary<Guid, Room> _rooms = new();
@@ -33,6 +33,16 @@ internal sealed class LobbyCatalog(RelayServer relay, string state, byte[] publi
         public bool Listed;
         public bool LoggedVisible;
         public bool LoggedExpired;
+    }
+
+    public (int Rooms, int Players) Occupancy()
+    {
+        lock (_gate)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var live = _rooms.Values.Where(room => room.ListedUntil > now && HasAnyHost(room)).ToArray();
+            return (live.Length, live.Sum(room => room.Players));
+        }
     }
 
     public RoomListing[] Listings()
@@ -109,6 +119,8 @@ internal sealed class LobbyCatalog(RelayServer relay, string state, byte[] publi
             if (owner != null && (owner.Retired.Contains(request.Instance) || takeover && !request.Open))
                 return Results.StatusCode((int)HttpStatusCode.PreconditionFailed);
             _rooms.TryGetValue(id, out var room);
+            if (options != null && (request.Capacity > options.MaxPlayersPerRoom ||
+                (room == null && _rooms.Count >= options.MaxRooms))) return Results.StatusCode(503);
             if (room != null && (room.Protocol != request.Protocol || room.Capacity != request.Capacity))
                 return Results.StatusCode(409);
             if (room == null || takeover || !multi &&
@@ -298,10 +310,16 @@ internal sealed class LobbyCatalog(RelayServer relay, string state, byte[] publi
 }
 
 internal sealed class LobbyServer(RelayServer relay, string state, int port, IPAddress address,
-    PrivateLobbyIdentity? identity) : IAsyncDisposable
+    PrivateLobbyIdentity? identity, ServerOptions? options) : IAsyncDisposable
 {
     private LobbyCatalog? _catalog;
     private WebApplication? _app;
+
+    public void LogSummary()
+    {
+        var (rooms, players) = Volatile.Read(ref _catalog)?.Occupancy() ?? (0, 0);
+        ServerLog.Info($"rooms={rooms} hostReportedPlayers={players} {relay.TrafficSummary()}");
+    }
 
     public void ObserveRooms() => Volatile.Read(ref _catalog)?.ObserveListings();
 
@@ -310,7 +328,7 @@ internal sealed class LobbyServer(RelayServer relay, string state, int port, IPA
         if (_app != null) return;
         if (OperatingSystem.IsWindows()) Directory.CreateDirectory(state);
         else Directory.CreateDirectory(state, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var catalog = _catalog ??= new LobbyCatalog(relay, state, LoadPublishKey());
+        var catalog = _catalog ??= new LobbyCatalog(relay, state, LoadPublishKey(), options);
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrel(options =>

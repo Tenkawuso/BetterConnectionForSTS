@@ -29,6 +29,11 @@ __pycache__/
 *.pem
 *.pfx
 *.p12
+server.json
+*.m5invite
+*.ticket
+/private/
+server.log*
 
 # Editor settings and temporary files
 .vs/
