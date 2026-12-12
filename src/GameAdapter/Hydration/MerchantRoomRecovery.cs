@@ -4,6 +4,8 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using System.Threading.Tasks;
 using BetterConnection.GameAdapter.Diagnostics;
 using HarmonyLib;
@@ -27,7 +29,8 @@ internal sealed record MerchantSeatSnapshot(
     MerchantOfferSnapshot[] Cards, MerchantOfferSnapshot[] RelicOffers,
     MerchantOfferSnapshot[] PotionOffers, MerchantOfferSnapshot? Removal);
 
-internal sealed record MerchantRoomSnapshot(string Location, int NextRoomId, string Rng, MerchantSeatSnapshot[] Seats);
+internal sealed record MerchantRoomSnapshot(string Location, int NextRoomId, string Rng, MerchantSeatSnapshot[] Seats,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string?[]? Votes = null);
 
 internal static class MerchantRoomRecovery
 {
@@ -70,7 +73,11 @@ internal static class MerchantRoomRecovery
                 inventory.CardRemovalEntry is { } removal ? CaptureOffer(removal, removal.Used ? null : "available") : null));
         }
 
-        return new MerchantRoomSnapshot(LocationKey(state), state.NextRoomId, RecoveryPacket.Write(state.Rng.ToSerializable().Serialize), seats.ToArray());
+        // A shop remains the current room while some players have already voted on the map.
+        var votes = MapRoomRecovery.CaptureVotes(manager.MapSelectionSynchronizer);
+        return new MerchantRoomSnapshot(LocationKey(state), state.NextRoomId,
+            RecoveryPacket.Write(state.Rng.ToSerializable().Serialize), seats.ToArray(),
+            votes.Any(vote => vote != null) ? votes : null);
     }
 
     public static string LocationKey(RunState state) => RecoveryPacket.Write(state.RunLocation.Serialize);
@@ -97,6 +104,12 @@ internal static class MerchantRoomRecovery
         manager.MerchantSynchronizer.OnMerchantEntered(inventories);
         await PreloadManager.LoadRoomMerchantAssets();
         runNode.SetCurrentRoom(NStandardMerchantRoom.Create(state.Players));
+
+        if (snapshot.Votes is { } votes)
+        {
+            MapRoomRecovery.RestoreVotes(manager.MapSelectionSynchronizer, votes);
+            NMapScreen.Instance?.RefreshAllMapPointVotes();
+        }
 
         MerchantRoomSnapshot restored = Capture(manager, state)
             ?? throw new InvalidOperationException("The reconstructed shop inventory could not be verified.");

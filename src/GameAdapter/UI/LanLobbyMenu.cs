@@ -211,8 +211,7 @@ internal static class LanLobbyMenu
         }
         if (SaveManager.Instance.HasMultiplayerRunSave)
         {
-            displayError(HostCheckpointReload.ExistingSaveDescription() + " " + Text("确认要开新局时，请先在多人菜单结束原对局。",
-                "To start a new run, first abandon the old one in the multiplayer menu."));
+            displayError(HostCheckpointReload.ExistingSaveDescription());
             M0LiveDiagnostics.WriteLine("M4.LanHostBlocked unfinishedMultiplayerSave=True");
             return;
         }

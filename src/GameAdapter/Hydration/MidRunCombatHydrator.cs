@@ -522,6 +522,7 @@ namespace BetterConnection.GameAdapter.Hydration
                 ClientHandCount = me?.PlayerCombatState?.Hand?.Cards?.Count ?? 0,
                 PendingChoiceRestored = pendingChoiceRestored,
                 RoomDigest = roomDigest,
+                SupportsShopVotes = roomLabel == "Shop",
                 CreatureIdentityDigest = sync.IsCombatInProgress && CombatManager.Instance.DebugOnlyGetState() is { } combat
                     ? CombatStateSnapshotMapper.CaptureCreatureIdentityDigest(combat)
                     : null,

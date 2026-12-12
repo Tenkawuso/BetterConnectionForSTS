@@ -38,7 +38,7 @@ internal static class MapRoomRecovery
         return new MapRoomSnapshot(RecoveryPacket.Write(state.RunLocation.Serialize), state.NextRoomId,
             RecoveryPacket.Write(SerializableActMap.FromActMap(state.Map).Serialize), synchronizer.MapGenerationCount,
             state.Players.Select(player => player.NetId).ToArray(),
-            GetVotes(synchronizer).Select(vote => vote.HasValue ? RecoveryPacket.Write(vote.Value.Serialize) : null).ToArray(), rng);
+            CaptureVotes(synchronizer), rng);
     }
 
     public static async Task<string> RestoreAsync(RunManager manager, RunState state, MapRoomSnapshot snapshot)
@@ -57,19 +57,7 @@ internal static class MapRoomRecovery
 
         MapSelectionSynchronizer synchronizer = manager.MapSelectionSynchronizer;
         RestoreMapGeneration(synchronizer, snapshot.MapGeneration);
-        var votes = GetVotes(synchronizer);
-        for (int index = 0; index < snapshot.Votes.Length; index++)
-        {
-            MapVote? restoredVote = null;
-            if (snapshot.Votes[index] is { } saved)
-            {
-                var vote = new MapVote();
-                vote.Deserialize(RecoveryPacket.Read(saved));
-                restoredVote = vote;
-            }
-            votes[index] = restoredVote;
-        }
-
+        RestoreVotes(synchronizer, snapshot.Votes);
         RngCounterSnapshot rng = snapshot.VoteRng;
         VoteRngField.SetValue(synchronizer, new Rng(new SerializableRng
         {
@@ -97,5 +85,26 @@ internal static class MapRoomRecovery
 
     public static string Digest(MapRoomSnapshot snapshot) => RecoveryPacket.Hash(JsonSerializer.SerializeToUtf8Bytes(snapshot));
 
-    private static List<MapVote?> GetVotes(MapSelectionSynchronizer synchronizer) => (List<MapVote?>)VotesField.GetValue(synchronizer)!;
+    internal static string?[] CaptureVotes(MapSelectionSynchronizer synchronizer) =>
+        GetVotes(synchronizer).Select(vote => vote.HasValue ? RecoveryPacket.Write(vote.Value.Serialize) : null).ToArray();
+
+    internal static void RestoreVotes(MapSelectionSynchronizer synchronizer, string?[] savedVotes)
+    {
+        var votes = GetVotes(synchronizer);
+        if (votes.Count != savedVotes.Length)
+            throw new InvalidOperationException("The vote count differs from the restored roster.");
+        for (int index = 0; index < savedVotes.Length; index++)
+        {
+            MapVote? restoredVote = null;
+            if (savedVotes[index] is { } saved)
+            {
+                var vote = new MapVote();
+                vote.Deserialize(RecoveryPacket.Read(saved));
+                restoredVote = vote;
+            }
+            votes[index] = restoredVote;
+        }
+    }
+
+    internal static List<MapVote?> GetVotes(MapSelectionSynchronizer synchronizer) => (List<MapVote?>)VotesField.GetValue(synchronizer)!;
 }

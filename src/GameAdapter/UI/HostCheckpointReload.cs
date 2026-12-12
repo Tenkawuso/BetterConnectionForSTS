@@ -79,8 +79,27 @@ namespace BetterConnection.GameAdapter.UI
             if (current?.PlatformType == MegaCrit.Sts2.Core.Platform.PlatformType.Steam)
                 return LanLobbyMenu.Text("已有未完成的 Steam 对局。请在原版多人菜单继续。",
                     "An unfinished Steam run exists. Choose Continue in the multiplayer menu.");
-            return LanLobbyMenu.Text("已有未完成的多人存档，目前找不到匹配的局域网检查点。",
-                "An unfinished multiplayer save exists. No matching LAN checkpoint is available.");
+            if (current == null)
+            {
+                M0LiveDiagnostics.WriteLine("M4.ResumeUnavailable reason=nativeUnreadable");
+                return LanLobbyMenu.Text("无法读取多人存档或备份。请核对原存档和游戏档位，暂勿结束对局。",
+                    "Cannot read the multiplayer save or backup. Check the original profile and saves before abandoning the run.");
+            }
+#if BC_M5
+            if (M5.M5LobbyRuntime.Enabled && M5.M5LobbyRuntime.LastGuestWithRoute() is { } guest)
+            {
+                bool inRoster = PlayerIds(current).Contains(guest);
+                M0LiveDiagnostics.WriteLine($"M4.ResumeUnavailable reason=noMatchingHostCheckpoint lastGuestInRoster={inRoster}");
+                return inRoster
+                    ? LanLobbyMenu.Text("此存档包含上次的客机席位。本机没有匹配的房主检查点。请等原房主重开，再选「重返上一局」。",
+                        "This save includes your last guest seat. No matching host checkpoint here. Wait for the original host to reopen, then rejoin.")
+                    : LanLobbyMenu.Text("此存档不含上次的客机席位。请核对游戏档位。要回上次的房间，请等原房主重开，再选「重返上一局」。",
+                        "This save lacks your last guest seat. Check your profile. To rejoin the last room, wait for the original host to reopen it.");
+            }
+#endif
+            M0LiveDiagnostics.WriteLine("M4.ResumeUnavailable reason=noMatchingHostCheckpoint");
+            return LanLobbyMenu.Text("多人存档仍在，但没有匹配的房主检查点。请核对原房主电脑和游戏档位。客机请等房主重开后重返。",
+                "Save found, but no matching host checkpoint. Check the original host PC and profile. Guests should wait for the host to reopen.");
         }
 
         public static void AddEntry(NMainMenu menu, Container buttons, bool chinese)

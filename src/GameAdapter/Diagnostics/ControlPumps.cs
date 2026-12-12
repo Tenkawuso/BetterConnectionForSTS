@@ -242,6 +242,7 @@ namespace BetterConnection.GameAdapter.Diagnostics
 
     internal static class SharedControlActions
     {
+        private static TaskCompletionSource<bool>? _fixturePurchase;
         public static void ExecuteCommonCommand(string[] parts)
         {
             switch (parts[0].ToLowerInvariant())
@@ -309,6 +310,7 @@ namespace BetterConnection.GameAdapter.Diagnostics
                 case "console_win_fixture":
                     new DevConsole(true).ProcessCommand("win");
                     break;
+                case "vote_shop_fixture":
                 case "enter_shop_fixture":
                 case "enter_boss_fixture":
                 case "enter_rest_fixture":
@@ -317,7 +319,7 @@ namespace BetterConnection.GameAdapter.Diagnostics
                     RunManager manager = RunManager.Instance;
                     var (roomType, pointType) = parts[0].ToLowerInvariant() switch
                     {
-                        "enter_shop_fixture" => (RoomType.Shop, MapPointType.Shop),
+                        "vote_shop_fixture" or "enter_shop_fixture" => (RoomType.Shop, MapPointType.Shop),
                         "enter_rest_fixture" => (RoomType.RestSite, MapPointType.RestSite),
                         "enter_fabricator_fixture" => (RoomType.Monster, MapPointType.Monster),
                         _ => (RoomType.Boss, MapPointType.Boss)
@@ -330,6 +332,11 @@ namespace BetterConnection.GameAdapter.Diagnostics
                     if (destination != null)
                     {
                         M0LiveDiagnostics.WriteLine($"Control.{roomType}Fixture coord={destination.coord}");
+                        if (parts[0] == "vote_shop_fixture")
+                        {
+                            manager.MapSelectionSynchronizer.OnLocalPlayerVotedFor(destination.coord);
+                            break;
+                        }
                         EncounterModel? encounter = roomType == RoomType.Monster ? ModelDb.Encounter<FabricatorNormal>().ToMutable() : null;
                         _ = TaskHelper.RunSafely(manager.EnterMapCoordDebug(destination.coord, roomType, pointType, encounter, false));
                     }
@@ -363,6 +370,41 @@ namespace BetterConnection.GameAdapter.Diagnostics
                     case "rest_smith_upgrade_fixture":
                         _ = TaskHelper.RunSafely(TestSmithOptionAsync(cancelSelection: false));
                         break;
+                case "shop_hold_fixture":
+                    if (RunManager.Instance.NetService is NetHostGameService && _fixturePurchase == null)
+                    {
+                        _fixturePurchase = new();
+                        MerchantPurchases.TrackNativePurchase(RunManager.Instance.MerchantSynchronizer, _fixturePurchase.Task);
+                        M0LiveDiagnostics.WriteLine("Shop.FixturePurchaseHeld");
+                    }
+                    break;
+                case "shop_release_fixture":
+                    _fixturePurchase?.TrySetResult(false);
+                    _fixturePurchase = null;
+                    break;
+                case "shop_exit_ui":
+                    if (NMerchantRoom.Instance?.ProceedButton is { IsEnabled: true } proceed)
+                    {
+                        M0LiveDiagnostics.WriteLine("Shop.ExitClick");
+                        proceed.ForceClick();
+                    }
+                    break;
+                case "map_click_ui":
+                case "map_probe":
+                {
+                    var manager = RunManager.Instance;
+                    if (manager?.DebugOnlyGetState() is not { } current || NMapScreen.Instance is not { } screen) break;
+                    var sync = manager.MapSelectionSynchronizer;
+                    var points = AccessTools.Field(typeof(NMapScreen), "_mapPointDictionary").GetValue(screen) as System.Collections.IDictionary;
+                    var click = points?.Values.OfType<NMapPoint>()
+                        .Where(p => AccessTools.PropertyGetter(typeof(NMapPoint), "IsTravelable").Invoke(p, null) is true)
+                        .OrderBy(p => p.Point.coord.col).FirstOrDefault();
+                    var allowed = click != null && AccessTools.Method(typeof(NMapPoint), "IsInputAllowed").Invoke(click, null) is true;
+                    var counts = MapRoomRecovery.GetVotes(sync).Count(vote => vote.HasValue);
+                    M0LiveDiagnostics.WriteLine($"Map.Probe coord={current.CurrentMapCoord} gen={sync.MapGenerationCount} open={screen.IsOpen} travel={screen.IsTravelEnabled} allowed={allowed} votes={counts} target={click?.Point.coord}");
+                    if (parts[0] == "map_click_ui" && screen.IsOpen && allowed) click!.ForceClick();
+                    break;
+                }
                     case "dump_map_travel_fixture":
                     {
                         NMapScreen? mapScreen = NMapScreen.Instance;

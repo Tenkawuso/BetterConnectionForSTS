@@ -2289,6 +2289,13 @@ namespace BetterConnection.GameAdapter
             if (runState.CurrentRoom is MerchantRoom)
             {
                 var shop = MerchantRoomRecovery.Capture(runManager, runState);
+                // E1 guests ignore the optional Votes field and attest only the inventory.
+                // Select the schema explicitly; never retry a failed new digest as legacy.
+                if (shop?.Votes != null && !ready.SupportsShopVotes)
+                {
+                    M0LiveDiagnostics.WriteLine("Shop.LegacyInventoryVerification");
+                    shop = shop with { Votes = null };
+                }
                 VerifyRoomHydration(senderId, ready, runManager, shop == null ? null : MerchantRoomRecovery.Digest(shop), "Shop");
                 return;
             }

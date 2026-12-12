@@ -34,6 +34,17 @@ internal static class M5LobbyRuntime
     private sealed record GuestRoute(string Service, Guid Room, string Recovery, string? Fingerprint = null, string Protocol = LobbyProtocol.Version);
     private sealed record HostRoute(string Service, string PublishKey, string Key, string Name, string Run, string? Fingerprint = null, int Capacity = 2);
 
+    internal static ulong? LastGuestWithRoute()
+    {
+        try
+        {
+            return M0LiveCoordinator.LastRelayCandidate() is { } id &&
+                Read<GuestRoute>(GuestPath(id)) is { } route && LobbyInvitation.TryParseKey(route.Recovery, out _)
+                ? id : null;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { return null; }
+    }
+
     public static Guid? PreviousRoom(LobbyEndpoint endpoint)
     {
         try

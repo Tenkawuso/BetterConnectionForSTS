@@ -3,6 +3,8 @@
 import argparse
 from contextlib import ExitStack
 import json
+import re
+import time
 from pathlib import Path
 import shutil
 import sys
@@ -33,6 +35,78 @@ def start_after_preloading(seat):
     wait_for(f'{seat.role} common game assets', ready)
 
 
+def exercise_shop(seats, report, mode):
+    host, guest, *others = seats
+    offsets = {s: len(s.log()) for s in seats}
+    host.send('lobby_seed M3B2MAT2P')
+    for s in seats[1:]:
+        s.send('lobby_ready SILENT')
+    time.sleep(.6)
+    host.send('lobby_ready IRONCLAD')
+    pulse_until('opening map', seats, 'dump_lobby', lambda: all(
+        s.match(rf'Run\.Roster count={len(seats)} room=Map ', offsets[s]) for s in seats))
+    for s in seats:
+        s.send('vote_shop_fixture')
+    pulse_until('merchant fixture', seats, 'dump_run_progress', lambda: all(
+        s.match(r'Run\.Progress .*room=MerchantRoom', offsets[s]) for s in seats))
+    def probe(s, expected):
+        marker = len(s.log())
+        return pulse_until(expected, [s], 'map_probe', lambda: s.match(r'Map\.Probe coord=(.*?) gen=(\d+) ' + expected, marker))
+    def leave(s):
+        marker = len(s.log())
+        pulse_until('native shop proceed', [s], 'shop_exit_ui', lambda: s.match('Shop.ExitClick', marker))
+        return probe(s, 'open=True travel=True allowed=True')
+    state = leave(host)
+    report['shopLocationAndGeneration'] = state
+    host.send('map_click_ui')
+    probe(host, 'open=True travel=True allowed=True votes=1')
+    if mode == 'reconnect':
+        guest.send('disconnect')
+        wait_for('shop guest disconnected', lambda: host.match(r'HostPauseBarrier\.Engaged'))
+        guest.stop()
+        start_after_preloading(guest)
+        guest.send('press_rejoin_button')
+        wait_for('shop restored', lambda: guest.match(r'Shop\.Hydrated'))
+        wait_for('shop barrier lifted', lambda: host.match(r'Shop\.HostReconciled .*released=True'))
+        assert 'Shop.LegacyInventoryVerification' not in host.log()
+        report['shopRejoined'] = True
+    if mode == 'busy':
+        host.send('shop_hold_fixture')
+        wait_for('held native transaction', lambda: host.match('Shop.FixturePurchaseHeld'))
+    offsets = {s: len(s.log()) for s in seats}
+    for i, s in enumerate(seats[1:], 1):
+        guest_state = leave(s)
+        assert guest_state == state
+        if i == 1:
+            report['guestBeforeVote'] = probe(s, 'open=True travel=True allowed=True votes=1')
+        s.send('map_click_ui')
+        if i < len(seats)-1:
+            probe(host, f'open=True travel=True allowed=True votes={i+1}')
+
+    def moves(s):
+        console = (s.folder / 'console.log').read_text(encoding='utf-8-sig', errors='replace')
+        return re.findall(r'Completed execution of action MoveToMapCoordAction \d+ MapCoord (\(\d+, \d+\))', console)
+
+    if mode == 'busy':
+        wait_for('all votes counted during transaction', lambda: host.match('Shop.TravelDeferred', offsets[host]))
+        # Hold for several 50 ms retries, then require a fresh response from the game thread.
+        time.sleep(.5)
+        marker = len(host.log())
+        pulse_until('host is still in the shop', [host], 'dump_run_progress',
+                    lambda: host.match(r'Run\.Progress .*room=MerchantRoom', marker), timeout=5)
+        assert 'Shop.TravelResumed' not in host.log()[offsets[host]:]
+        assert all(len(moves(s)) == 1 for s in seats)
+        report['stayedInShopWhileBusy'] = True
+        host.send('shop_release_fixture')
+        wait_for('exactly one resumed move', lambda: host.match('Shop.TravelResumed', offsets[host]))
+        report['travelDeferred'] = True
+    pulse_until('native move settles', seats, 'dump_run_progress', lambda: all(
+        s.match(r'Run\.Progress .*room=(?!MerchantRoom|MapRoom)\w+', offsets[s]) for s in seats))
+    wait_for('two native moves per seat', lambda: all(len(moves(s)) >= 2 for s in seats))
+    report['moves'] = [moves(s) for s in seats]
+    assert all(m == moves(host) and len(m) == 2 and m[0] != m[1] for m in report['moves'])
+    report['shopExitPassed'] = True
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--game', required=True, type=Path)
@@ -41,6 +115,7 @@ def main():
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--uninterrupted', action='store_true')
     parser.add_argument('--players', type=int, choices=(2, 3, 5), default=2)
+    parser.add_argument('--shop', choices=('normal', 'reconnect', 'busy'))
     parser.add_argument('--private', action='store_true', help='Import invitations and exercise pinned HTTPS')
     parser.add_argument('--invited', action='store_true')
     parser.add_argument('--verify-rtt', action='store_true')
@@ -50,6 +125,9 @@ def main():
     parser.add_argument('--checkpoint', choices=('primary', 'backup'))
     parser.add_argument('--restart-checkpoint-relay', action='store_true')
     args = parser.parse_args()
+    if args.shop and (args.uninterrupted or args.verify_rtt or args.reverse_rejoin or args.checkpoint or
+                      args.restart_checkpoint_relay or args.expect_unsupported_publish):
+        parser.error('--shop is a separate run and cannot replace a requested combat or checkpoint check')
     if args.invited and not args.private:
         parser.error("--invited requires --private")
     if args.verify_rtt and (not args.private or args.uninterrupted):
@@ -279,6 +357,9 @@ def main():
                 report['expiredRttCleared'] = True
                 drop_pongs.clear()
                 visible_relay_rtt(guest)
+            if args.shop:
+                exercise_shop(seats, report, args.shop)
+                return
             start_combat(host, guests)
             other_offsets = {client: len(client.log()) for client in guests[1:]}
             host_before_cut = len(host.log())
@@ -506,6 +587,25 @@ def run_checkpoint(host, guests, tickets, last_ports, mode, report, relay, resta
         wait_for('host returns to native menu', lambda: host.match(r'Host\.CheckpointButtonAvailable', offset))
         if len(guests) > 1:
             host.stop()
+            # Hide both mod copies only inside the stopped, isolated host fixture.
+            native = next(host.appdata.rglob('current_run_mp.save'))
+            original = native.read_bytes()
+            hidden = []
+            try:
+                for path in (checkpoint, checkpoint.with_suffix('.json.bak')):
+                    hidden.append((path, path.rename(path.with_name(path.name + '.fixture'))))
+                start_after_preloading(host)
+                host.send('m4_menu host 25565 4 127.0.0.1')
+                wait_for('no matching checkpoint blocks creation', lambda: host.match(
+                    r'M4\.LanHostBlocked unfinishedMultiplayerSave=True'))
+                assert 'M4.ResumeUnavailable reason=noMatchingHostCheckpoint' in host.log()
+                assert not host.match(r'Host\.CheckpointButtonAvailable|M4\.LanHostOpened|M5\.RoomPublished')
+                assert native.read_bytes() == original
+                report['missingCheckpointPreservedSave'] = True
+            finally:
+                host.stop()
+                for path, temp in hidden:
+                    temp.rename(path)
             start_after_preloading(host)
 
     if restart:

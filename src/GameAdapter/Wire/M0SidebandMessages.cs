@@ -198,6 +198,7 @@ namespace BetterConnection.GameAdapter.Wire
         public int ClientHandCount { get; set; }
         public bool PendingChoiceRestored { get; set; }
         public string? RoomDigest { get; set; }
+        public bool SupportsShopVotes { get; set; }
         public string? CreatureIdentityDigest { get; set; }
         public ActTransitionSnapshot? ActTransition { get; set; }
     }
