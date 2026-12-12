@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import ssl
+import socket
 import subprocess
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError, URLError
@@ -14,9 +15,18 @@ from test_lobby import COMPAT, publisher, request, wire_ticket
 from test_relay import Process, new_socket, register
 
 
-def launch_private(binary, folder, name="private", state=None, http=0, advertised="127.0.0.1", udp=0, advertised_port=0):
+def launch_private(binary, folder, name="private", state=None, http=0, advertised="127.0.0.1", udp=0, advertised_port=0, invited=False):
     state = state or folder / "private"
-    service = Process(binary, folder, name, "serve-private-lobby", state, http, udp, "127.0.0.1", advertised, advertised_port)
+    if invited:
+        with socket.socket() as tcp, new_socket() as probe:
+            tcp.bind(("127.0.0.1", 0))
+            config = folder / "test-server.json"
+            config.write_text(json.dumps(dict(StateDirectory=str(state), RoomCreationPolicy="InvitedUsers", MaxPlayersPerRoom=5,
+                HttpsPort=http or tcp.getsockname()[1], RelayPort=udp or probe.getsockname()[1],
+                AdvertisedAddress=advertised, AdvertisedRelayPort=advertised_port or None)), encoding="utf-8")
+        service = Process(binary, folder, name, "--config", config)
+    else:
+        service = Process(binary, folder, name, "serve-private-lobby", state, http, udp, "127.0.0.1", advertised, advertised_port)
     try:
         port = int(service.wait(r"lobbyReady=https://127\.0\.0\.1:(\d+)").group(1))
         udp = int(service.wait(r"listening=127\.0\.0\.1:(\d+)").group(1))

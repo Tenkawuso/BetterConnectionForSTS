@@ -30,6 +30,7 @@ internal sealed class LobbyCatalog(RelayServer relay, string state, byte[] publi
         public DateTimeOffset ListedUntil;
         public string Name = "";
         public int Players;
+        public int? Ascension;
         public bool Listed;
         public bool LoggedVisible;
         public bool LoggedExpired;
@@ -53,7 +54,7 @@ internal sealed class LobbyCatalog(RelayServer relay, string state, byte[] publi
             return _rooms.Where(x => x.Value.Listed && x.Value.ListedUntil > now && HasHost(x.Value))
                 .Select(x => new RoomListing(x.Key, x.Value.Name, LobbyProtocol.GameBuild, x.Value.Protocol,
                     x.Value.Multi == null ? Math.Max(x.Value.Players, HasReservation(x.Key, x.Value, now) ? 2 : 1) : x.Value.Players,
-                    x.Value.Capacity, x.Value.Multi?.Available(now))).ToArray();
+                    x.Value.Capacity, x.Value.Multi?.Available(now), x.Value.Ascension)).ToArray();
         }
     }
 
@@ -88,11 +89,14 @@ internal sealed class LobbyCatalog(RelayServer relay, string state, byte[] publi
 
     public IResult Publish(PublishRoom request)
     {
-        if (!TryKey(request.PublishKey, out var publisher) || !CryptographicOperations.FixedTimeEquals(publishKey, publisher))
+        // Options are supplied only to the private, invitation-authenticated listener.
+        if (options?.RoomCreationPolicy != "InvitedUsers" &&
+            (!TryKey(request.PublishKey, out var publisher) || !CryptographicOperations.FixedTimeEquals(publishKey, publisher)))
             return Results.Unauthorized();
         if (!LobbyProtocol.IsCompatible(request.Game, request.Protocol)) return Results.StatusCode(409);
         bool multi = LobbyProtocol.IsMulti(request.Protocol);
         bool durable = request.Protocol == LobbyProtocol.CheckpointVersion;
+        if (request.Ascension is < 0 or > 255) return Results.BadRequest();
         if (request.Resume && (!durable || !request.InRun || request.Listed)) return Results.BadRequest();
         if (!TryKey(request.HostKey, out var key) || request.Instance == Guid.Empty || request.Name is not { Length: >= 1 and <= 48 } ||
             request.Name.Any(char.IsControl) || request.Players < 1 || request.Players > request.Capacity ||
@@ -176,6 +180,7 @@ internal sealed class LobbyCatalog(RelayServer relay, string state, byte[] publi
                 groupRoom.Repair(request.RepairRoutes ?? []);
             }
             room.Name = request.Name;
+            room.Ascension = request.Ascension;
             if (room.Players != request.Players)
                 ServerLog.Info($"Directory occupancy changed room={id:N} hostReported={request.Players}/{room.Capacity}");
             room.Players = request.Players;
@@ -328,7 +333,7 @@ internal sealed class LobbyServer(RelayServer relay, string state, int port, IPA
         if (_app != null) return;
         if (OperatingSystem.IsWindows()) Directory.CreateDirectory(state);
         else Directory.CreateDirectory(state, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var catalog = _catalog ??= new LobbyCatalog(relay, state, LoadPublishKey(), options);
+        var catalog = _catalog ??= new LobbyCatalog(relay, state, LoadPublishKey(), identity == null ? null : options);
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrel(options =>
@@ -351,7 +356,16 @@ internal sealed class LobbyServer(RelayServer relay, string state, int port, IPA
                 return Task.CompletedTask;
             });
         }
-        app.MapGet("/rooms", catalog.Listings);
+        app.MapGet("/rooms", (HttpContext context) =>
+        {
+            if (identity != null)
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                context.Response.Headers[LobbyProtocol.PolicyHeader] = options?.RoomCreationPolicy ?? "AuthorizedHosts";
+                context.Response.Headers[LobbyProtocol.CapacityHeader] = (options?.MaxPlayersPerRoom ?? LobbyProtocol.MaxCapacity).ToString();
+            }
+            return catalog.Listings();
+        });
         app.MapPost("/rooms/publish", catalog.Publish);
         app.MapPost("/rooms/{id:guid}/withdraw", catalog.Withdraw);
         app.MapPost("/routes/{id:guid}/join", catalog.Join);

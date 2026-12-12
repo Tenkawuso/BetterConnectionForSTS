@@ -526,6 +526,12 @@ namespace BetterConnection.GameAdapter
         public static bool IsClientJoinInProgress =>
             Volatile.Read(ref _clientJoinInFlight) != 0 || Volatile.Read(ref _nativeJoinFlows) != 0 || IsHydratingClientCombat;
 
+#if BC_M5
+        internal static ulong? LastRelayCandidate() =>
+            SessionCheckpointStore.LoadClientBookmark(GetRuntimePath("bookmark_last.json")).Value is
+                { Transport: TransportKind.ENet, SeatId: > 0, ReconnectToken.Length: > 0 } saved ? saved.NetId : null;
+#endif
+
         public static bool TryRejoinLast(string source)
         {
             if (!TryLoadClientBookmark(0, out var bookmark) || bookmark == null ||

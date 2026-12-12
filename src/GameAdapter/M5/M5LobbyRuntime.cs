@@ -34,6 +34,19 @@ internal static class M5LobbyRuntime
     private sealed record GuestRoute(string Service, Guid Room, string Recovery, string? Fingerprint = null, string Protocol = LobbyProtocol.Version);
     private sealed record HostRoute(string Service, string PublishKey, string Key, string Name, string Run, string? Fingerprint = null, int Capacity = 2);
 
+    public static Guid? PreviousRoom(LobbyEndpoint endpoint)
+    {
+        try
+        {
+            if (M0LiveCoordinator.LastRelayCandidate() is not { } id ||
+                Read<GuestRoute>(GuestPath(id)) is not { } saved ||
+                !LobbyInvitation.TryParseKey(saved.Recovery, out _) ||
+                LobbyEndpoint.Restore(saved.Service, saved.Fingerprint) != endpoint) return null;
+            return saved.Room;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { return null; }
+    }
+
     public static bool IsCompatible(RoomListing room) => LobbyProtocol.IsCompatible(room.Game, room.Protocol);
 
     public static async Task<bool> JoinListedRoomAsync(LobbyEndpoint endpoint, RoomListing room,
@@ -123,11 +136,11 @@ internal static class M5LobbyRuntime
     }
 
     public static void BeginHost(NetHostGameService service, LobbyEndpoint directory, string name, string publishKey,
-        int capacity, Button? withdraw, Label? status, Func<ulong[]> roster)
+        int capacity, Button? withdraw, Label? status, Func<ulong[]> roster, Func<int?> ascension)
     {
         BeginHost(service, new HostRoute(directory.Address.AbsoluteUri, publishKey,
             Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), name, "", directory.Fingerprint, capacity),
-            listed: true, withdraw, status, roster);
+            listed: true, withdraw, status, roster, ascension: ascension);
     }
 
     public static void RestoreHost(NetHostGameService service, SerializableRun run)
@@ -148,10 +161,10 @@ internal static class M5LobbyRuntime
     }
 
     private static void BeginHost(NetHostGameService service, HostRoute route, bool listed, Button? withdraw,
-        Label? status, Func<ulong[]>? roster, bool fromCheckpoint = false)
+        Label? status, Func<ulong[]>? roster, bool fromCheckpoint = false, Func<int?>? ascension = null)
     {
         _host?.Cancel();
-        _host = new HostPublication(service, route, listed, status, roster, fromCheckpoint);
+        _host = new HostPublication(service, route, listed, status, roster, fromCheckpoint, ascension);
         HostPublication owner = _host;
         if (withdraw != null) withdraw.Pressed += () => withdraw.Text = owner.ToggleListed()
             ? LanLobbyMenu.Text("从列表撤下", "Unlist room") : LanLobbyMenu.Text("重新发布", "Relist room");
@@ -160,7 +173,7 @@ internal static class M5LobbyRuntime
     }
 
     private sealed class HostPublication(NetHostGameService service, HostRoute route, bool listed, Label? status,
-        Func<ulong[]>? roster, bool fromCheckpoint)
+        Func<ulong[]>? roster, bool fromCheckpoint, Func<int?>? ascension)
     {
         private readonly CancellationTokenSource _stop = new();
         private readonly Guid _instance = Guid.NewGuid();
@@ -228,7 +241,7 @@ internal static class M5LobbyRuntime
                             new PublishRoom(route.PublishKey, route.Key, _instance, route.Name, LobbyProtocol.GameBuild,
                                 protocol, publish, players, id == Guid.Empty, repair, route.Capacity, IsMulti ? guests : null,
                                 inRun || fromCheckpoint, IsMulti ? _repairs.ToArray() : null,
-                                IsMulti && fromCheckpoint), CancellationToken.None);
+                                IsMulti && fromCheckpoint, inRun ? null : ascension?.Invoke()), CancellationToken.None);
                         id = room.Id;
                         if (_stop.IsCancellationRequested) break;
                         _repairs.Clear();

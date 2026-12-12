@@ -42,6 +42,7 @@ def main():
     parser.add_argument('--uninterrupted', action='store_true')
     parser.add_argument('--players', type=int, choices=(2, 3, 5), default=2)
     parser.add_argument('--private', action='store_true', help='Import invitations and exercise pinned HTTPS')
+    parser.add_argument('--invited', action='store_true')
     parser.add_argument('--verify-rtt', action='store_true')
     parser.add_argument('--reverse-rejoin', action='store_true', help='Also recover two guests in reverse order')
     parser.add_argument('--stall-first-host-route', action='store_true', help='Block the first host bridge until the others connect')
@@ -49,6 +50,8 @@ def main():
     parser.add_argument('--checkpoint', choices=('primary', 'backup'))
     parser.add_argument('--restart-checkpoint-relay', action='store_true')
     args = parser.parse_args()
+    if args.invited and not args.private:
+        parser.error("--invited requires --private")
     if args.verify_rtt and (not args.private or args.uninterrupted):
         parser.error('--verify-rtt requires a private recovery run')
     if args.checkpoint and (args.uninterrupted or args.expect_unsupported_publish):
@@ -101,11 +104,11 @@ def main():
                     cleanup.callback(udp_delay.close)
                     advertised_relay_port = udp_delay.port
                     relay, directory_port, relay_port, context = launch_private(
-                        binary, folder, udp=udp_port, advertised_port=advertised_relay_port)
+                        binary, folder, udp=udp_port, advertised_port=advertised_relay_port, invited=args.invited)
                     if args.verify_rtt:
                         report['udpDelayEachWayMs'] = 60
                 else:
-                    relay, directory_port, relay_port, context = launch_private(binary, folder)
+                    relay, directory_port, relay_port, context = launch_private(binary, folder, invited=args.invited)
                 cleanup.enter_context(relay)
                 address = f'https://127.0.0.1:{directory_port}'
                 servers = host.game / 'mods/BetterConnectionForSts/servers'
@@ -151,10 +154,40 @@ def main():
                 report['wrongServerFingerprintRejected'] = True
                 report['selectedPinnedDirectoryFromInvitation'] = True
             report['emptyMenuFields'] = True
+            if args.invited:
+                def check_controls(expected):
+                    marker = len(host.log())
+                    host.send('m4_menu m5_check_controls')
+                    wait_for('directory controls: ' + expected, lambda: host.match('M5.Controls ' + expected, marker))
+
+                check_controls('disabled=False defaultTitle=False eight=False')
+                host.send('m4_menu m5_publish')
+                marker = len(host.log())
+                wait_for('automatic reload after missing room name', lambda: host.match(r'M5\.ListLoaded count=0 .* automatic=True', marker))
+                check_controls('disabled=False defaultTitle=False eight=False namePrompt=True')
+                marker = len(host.log())
+                valid.write_text(json.dumps({**invitation, 'accessKey': '00' * 32}), encoding='utf-8')
+                try:
+                    host.send('m4_menu m5_refresh')
+                    wait_for('manual reload rejects invalidated invitation', lambda:
+                             host.match(r'M5\.MenuRequestFailed type=HttpRequestException', marker))
+                    check_controls('disabled=True defaultTitle=True eight=True')
+                    host.send('m4_menu m5_select 2')
+                    check_controls('disabled=False defaultTitle=True eight=True')
+                finally:
+                    shutil.copyfile(exported_invitation, valid)
+                marker = len(host.log())
+                host.send('m4_menu m5_select 1')
+                wait_for('restore friend server', lambda: host.match(r'M5\.ListLoaded count=0 invited=True', marker))
+                report['refreshAndServerSwitchControls'] = True
             host.send('m4_menu m5_name Integration room')
             host.send(f'm4_menu m5_port {game_port}')
             publish_key = (folder / 'private/publish.ticket').read_text(encoding='utf-8').strip()
-            if args.private:
+            if args.invited:
+                assert not list(servers.glob("*.ticket"))
+                assert host.match(r'M5\.ListLoaded count=0 invited=True')
+                report['invitationOnlyHost'] = True
+            elif args.private:
                 credential = servers / exported_ticket.name
                 assert not credential.exists(), 'use an isolated mod copy without publish credentials'
                 invite_files.append(credential)
@@ -200,6 +233,10 @@ def main():
             fields = {'id', 'name', 'game', 'protocol', 'players', 'capacity'}
             if args.players > 2:
                 fields.add('available')
+            if 'ascension' in listing:
+                fields.add('ascension')
+            if args.invited:
+                report['ascension'] = listing['ascension']
             assert set(listing) == fields
             offset = len(host.log())
             host.send('m4_menu m5_drop_bridge')
@@ -219,7 +256,12 @@ def main():
             for index, client in enumerate(guests, 2):
                 offset = len(client.log())
                 client.send('m4_menu m5_refresh')
-                wait_for('guest sees the listed room', lambda: client.match(r'M5\.ListLoaded count=1', offset))
+                wait_for('guest sees the listed room', lambda: client.match(r'M5\.ListLoaded count=1 .* automatic=False', offset))
+                if args.invited and index == 2:
+                    client.send('m4_menu m5_select_room')
+                    wait_for('selection retained through automatic refresh', lambda:
+                             client.match(r'M5\.ListLoaded count=1 invited=True resume=False selected=1 automatic=True', offset))
+                    report['autoRefreshKeptSelection'] = True
                 client.send('m4_menu m5_join')
                 initial_routes[client] = wait_for('guest joins listed room through its own relay route', lambda:
                     client.match(r'M5\.GuestRouteBound route=(\w+) port=(\d+)'))
@@ -272,7 +314,18 @@ def main():
                 secrets_seen.append(access)
                 replacement.replace(valid)
             start_after_preloading(guest)
-            guest.send('press_rejoin_button')
+            if args.invited:
+                guest.send('m4_menu m5_open')
+                wait_for('invalid invitation fails after restart', lambda:
+                         guest.match(r'M5\.MenuRequestFailed type=HttpRequestException'))
+                guest.send('m4_menu m5_select 1')
+                wait_for('pinned directory offers prior seat while room is hidden', lambda:
+                         guest.match(r'M5\.ListLoaded count=0 invited=True resume=True'))
+                guest.send('m4_menu m5_resume')
+                wait_for('rejoin through directory button', lambda: guest.match(r'M5\.DirectoryRejoinRequested'))
+                report['directoryRejoin'] = True
+            else:
+                guest.send('press_rejoin_button')
             new_port, original_route = wait_for('fresh local bridge after restarting guest', lambda: guest.match(
                 r'M5\.GuestRouteRefreshed port=(\d+) route=(\w+)'))
             assert new_port != first_port and original_route == first_route
@@ -325,7 +378,7 @@ def main():
                     relay.stop()
                     replacement, _, _, _ = launch_private(binary, folder, name='restarted',
                                                             http=directory_port, udp=relay_port,
-                                                            advertised_port=advertised_relay_port)
+                                                            advertised_port=advertised_relay_port, invited=args.invited)
                     return cleanup.enter_context(replacement)
 
                 last_ports = {client: int(initial_routes[client][1]) for client in guests}

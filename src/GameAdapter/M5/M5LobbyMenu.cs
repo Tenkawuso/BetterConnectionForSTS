@@ -27,7 +27,7 @@ internal static class M5LobbyMenu
         var open = new Button { Name = "M5Open", Text = Text("房间列表", "Room directory") };
         lan.AddChild(open);
         var panel = new VBoxContainer { Name = "M5Fields", Visible = false };
-        panel.AddThemeConstantOverride("separation", 12);
+        panel.AddThemeConstantOverride("separation", 8);
         margin.AddChild(panel);
         var servers = new OptionButton { Name = "M5Servers" };
         var api = new LineEdit { Name = "M5Service", MaxLength = 260, Visible = false,
@@ -43,14 +43,19 @@ internal static class M5LobbyMenu
         capacityRow.AddChild(new Label { Text = Text("人数上限", "Capacity") });
         capacityRow.AddChild(capacity);
         var list = new ItemList { Name = "M5Rooms", CustomMinimumSize = new Vector2(0, 142) };
-        var status = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        var status = new Label { Name = "M5Status", AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        var resume = new Button { Name = "M5Resume", Text = Text("重返上一局", "Rejoin last run"), Visible = false };
+        var actions = new HBoxContainer { Name = "M5Actions" };
         var refresh = new Button { Name = "M5Refresh", Text = Text("刷新房间", "Refresh rooms") };
         var enter = new Button { Name = "M5Join", Text = Text("加入选中房间", "Join selected room"), Disabled = true };
         var publish = new Button { Name = "M5Publish", Text = Text("建房并发布", "Host and publish") };
         var back = new Button { Name = "M5Back", Text = Text("返回局域网联机", "Back to local network") };
+        refresh.SizeFlagsHorizontal = enter.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        actions.AddChild(refresh);
+        actions.AddChild(enter);
         foreach (Control item in new Control[]
                  {
-                     new Label { Text = Text("选择服务器", "Select server") }, servers, api, refresh, list, enter,
+                     new Label { Text = Text("选择服务器", "Select server") }, servers, api, resume, list, actions,
                      new HSeparator(), roomName, capacityRow, publishKey, publish, status, back
                  }) panel.AddChild(item);
 
@@ -60,25 +65,42 @@ internal static class M5LobbyMenu
         string? importedPublishKey = null;
         CancellationTokenSource? request = null;
         bool busy = false;
+        bool invited = false;
+        Guid? previous = null;
+        CancellationTokenSource? background = null;
+        var timer = new Godot.Timer { WaitTime = 6, IgnoreTimeScale = true };
+        panel.AddChild(timer);
         bool Active() => GodotObject.IsInstanceValid(panel) && panel.IsVisibleInTree();
         void Close()
         {
+            timer.Stop();
             request?.Cancel();
+            ClearRooms();
             panel.Hide();
             lan.Show();
         }
         void ClearRooms()
         {
+            background?.Cancel();
+            previous = null;
+            invited = false;
+            resume.Visible = false;
+            publishKey.Visible = true;
+            publish.Text = Text("建房并发布", "Host and publish");
+            publish.Disabled = busy || !ManualSelected();
+            for (int i = 0; i < capacity.ItemCount; i++) capacity.SetItemDisabled(i, false);
             list.Clear();
             rooms = [];
             fetchedFrom = null;
             enter.Disabled = true;
         }
+        static bool CanJoin(RoomListing room) => room.Available != 0 && room.Players < room.Capacity &&
+            M5LobbyRuntime.IsCompatible(room);
         void UpdateSelected()
         {
             int i = list.GetSelectedItems().FirstOrDefault(-1);
-            enter.Disabled = busy || i < 0 || rooms[i].Available == 0 ||
-                rooms[i].Players >= rooms[i].Capacity || !M5LobbyRuntime.IsCompatible(rooms[i]);
+            enter.Disabled = busy || i < 0 || i >= rooms.Length || !CanJoin(rooms[i]);
+            resume.Disabled = busy || M0LiveCoordinator.IsClientJoinInProgress;
         }
         bool ManualSelected() => servers.Selected >= 0 && servers.Selected == invitations.Length;
         LobbyEndpoint SelectedServer() => ManualSelected()
@@ -122,9 +144,11 @@ internal static class M5LobbyMenu
                 return;
             }
 
+            background?.Cancel();
             using var current = new CancellationTokenSource();
             request = current;
             busy = true;
+            resume.Disabled = true;
             servers.Disabled = refresh.Disabled = publish.Disabled = enter.Disabled = true;
             try { await operation(SelectedServer(), current.Token); }
             catch (OperationCanceledException) when (current.IsCancellationRequested) { }
@@ -141,7 +165,12 @@ internal static class M5LobbyMenu
             {
                 request = null;
                 busy = false;
-                if (GodotObject.IsInstanceValid(panel)) { servers.Disabled = refresh.Disabled = publish.Disabled = false; UpdateSelected(); }
+                if (GodotObject.IsInstanceValid(panel))
+                {
+                    servers.Disabled = refresh.Disabled = false;
+                    publish.Disabled = !ManualSelected() && fetchedFrom == null;
+                    UpdateSelected();
+                }
             }
         }
         ReloadServers();
@@ -149,6 +178,7 @@ internal static class M5LobbyMenu
         {
             lan.Hide();
             panel.Show();
+            timer.Start();
             try
             {
                 ReloadServers();
@@ -178,42 +208,102 @@ internal static class M5LobbyMenu
             status.Text = "";
         };
         list.ItemSelected += _ => UpdateSelected();
-        refresh.Pressed += () => _ = Work(async (service, token) =>
+        async Task LoadRooms(LobbyEndpoint service, CancellationToken token, bool automatic)
         {
-            ClearRooms();
             using var directory = new M5LobbyDirectory(service);
-            RoomListing[] fetched = await directory.ListAsync(token);
-            if (!Active() || token.IsCancellationRequested) return;
-            rooms = fetched;
+            var result = await directory.ListAsync(token);
+            if (token.IsCancellationRequested || !Active() || service != SelectedServer()) return;
+
+            int index = list.GetSelectedItems().FirstOrDefault(-1);
+            Guid? selected = fetchedFrom == service && index >= 0 && index < rooms.Length ? rooms[index].Id : null;
+            previous = M5LobbyRuntime.PreviousRoom(service);
+            resume.Visible = previous != null;
+            invited = result.Invited;
+            publishKey.Visible = !invited;
+            publish.Text = invited ? Text("好友开房", "Host with invitation") : Text("建房并发布", "Host and publish");
+            for (int i = 0; i < capacity.ItemCount; i++)
+                capacity.SetItemDisabled(i, capacity.GetItemId(i) > result.Capacity);
+            if (capacity.GetSelectedId() > result.Capacity) capacity.Select(result.Capacity - 2);
+
+            rooms = result.Rooms.OrderByDescending(room => room.Id == previous).ToArray();
             fetchedFrom = service;
+            list.Clear();
             foreach (var room in rooms)
             {
-                bool compatible = M5LobbyRuntime.IsCompatible(room);
-                list.AddItem($"{room.Name}  {room.Players}/{room.Capacity}" +
-                    (compatible ? "" : Text(" · 版本不兼容", " · incompatible")));
+                string state = !M5LobbyRuntime.IsCompatible(room) ? Text("版本不兼容", "Incompatible")
+                    : CanJoin(room) ? Text("可加入", "Open") : Text("已满", "Full");
+                string level = room.Ascension is { } n ? $" A{n}" : "";
+                string mode = Text("标准", "Standard");
+                string title = $"{room.Name}  {room.Players}/{room.Capacity} · {mode}{level} · {state}";
+                int row = list.AddItem(title);
+                list.SetItemTooltip(row, title);
+                if (room.Id == selected) list.Select(row);
             }
-            status.Text = rooms.Length == 0 ? Text("暂无公开房间", "No listed rooms") : "";
-            M0LiveDiagnostics.WriteLine($"M5.ListLoaded count={rooms.Length}");
+            UpdateSelected();
+            string empty = Text("暂无公开房间", "No listed rooms");
+            if (!automatic || status.Text.Length == 0 || status.Text == empty)
+                status.Text = rooms.Length == 0 ? empty : "";
+            M0LiveDiagnostics.WriteLine($"M5.ListLoaded count={rooms.Length} invited={invited} resume={resume.Visible} selected={list.GetSelectedItems().Length} automatic={automatic}");
+        }
+        refresh.Pressed += () => _ = Work(async (service, token) =>
+        {
+            try { await LoadRooms(service, token, automatic: false); }
+            catch
+            {
+                if (!token.IsCancellationRequested && Active()) ClearRooms();
+                throw;
+            }
         });
+        timer.Timeout += async () =>
+        {
+            if (!Active() || busy || background != null || fetchedFrom is not { } service) return;
+            using var current = new CancellationTokenSource();
+            background = current;
+            try { await LoadRooms(service, current.Token, automatic: true); }
+            catch (Exception ex)
+            {
+                if (!current.IsCancellationRequested && Active())
+                {
+                    ClearRooms();
+                    status.Text = Text("列表已过期，请重新刷新。", "Directory expired. Refresh to retry.");
+                    M0LiveDiagnostics.WriteLine($"M5.AutoRefreshFailed type={ex.GetType().Name}");
+                }
+            }
+            finally { background = null; }
+        };
+        resume.Pressed += () =>
+        {
+            if (busy || !Active() || previous == null || fetchedFrom is not { } service ||
+                service != SelectedServer() || M5LobbyRuntime.PreviousRoom(service) != previous) return;
+            background?.Cancel();
+            if (M0LiveCoordinator.TryRejoinLast("M5DirectoryRejoin"))
+            {
+                resume.Disabled = true;
+                M0LiveDiagnostics.WriteLine("M5.DirectoryRejoinRequested");
+            }
+        };
         enter.Pressed += () => _ = Work(async (service, token) =>
         {
             int selected = list.GetSelectedItems().FirstOrDefault(-1);
-            if (selected < 0 || fetchedFrom != service) return;
+            if (selected < 0 || selected >= rooms.Length || fetchedFrom != service || !CanJoin(rooms[selected])) return;
+            RoomListing chosen = rooms[selected];
             if (M0LiveCoordinator.IsClientJoinInProgress)
             {
                 status.Text = Text("正在重连上一局，请稍后重试。", "Rejoining the previous run. Try again shortly.");
                 return;
             }
-            await M5LobbyRuntime.JoinListedRoomAsync(service, rooms[selected], (port, guestId, accepted) =>
+            await M5LobbyRuntime.JoinListedRoomAsync(service, chosen, (port, guestId, accepted) =>
                 Active() && !token.IsCancellationRequested
                     ? join(port, guestId, status, publish, enter, accepted, token) : Task.FromResult(false), token);
         });
         publish.Pressed += () => _ = Work((service, _) =>
         {
+            if (!ManualSelected() && fetchedFrom != service) return Task.CompletedTask;
             string name = roomName.Text.Trim();
-            string key = publishKey.Text.Trim();
+            bool friendHost = invited && fetchedFrom == service;
+            string key = friendHost ? string.Empty : publishKey.Text.Trim();
             if (name.Length == 0) status.Text = Text("请输入房间名称。", "Enter a room name.");
-            else if (key.Length != 64 || !key.All(Uri.IsHexDigit))
+            else if (!friendHost && (key.Length != 64 || !key.All(Uri.IsHexDigit)))
                 status.Text = Text("请输入服务端发给房主的发布授权码。", "Enter the publish key from your server operator.");
             else host(service, name, key, capacity.GetSelectedId(), error => status.Text = error);
             return Task.CompletedTask;
@@ -250,7 +340,7 @@ internal static class M5LobbyMenu
         M5LobbyRuntime.BeginHost(service, directory, name, publishKey, capacity, withdraw, status,
             () => GodotObject.IsInstanceValid(lobby)
                 ? lobby.Lobby?.Players.Where(player => player.id != service.NetId).Select(player => player.id).ToArray() ?? []
-                : []);
+                : [], () => GodotObject.IsInstanceValid(lobby) ? lobby.Lobby?.Ascension : null);
     }
 
     internal static void DriveTestMenu(NMainMenu menu, string[] args)
@@ -297,6 +387,13 @@ internal static class M5LobbyMenu
                 if (args.Length == 3 && int.TryParse(args[2], out int seats) && seats is >= 2 and <= LobbyProtocol.MaxCapacity)
                     fields.GetNode<OptionButton>("M5CapacityRow/M5Capacity").Select(seats - 2);
                 break;
+            case "m5_check_controls":
+                var limits = fields.GetNode<OptionButton>("M5CapacityRow/M5Capacity");
+                var host = fields.GetNode<Button>("M5Publish");
+                bool title = host.Text == Text("建房并发布", "Host and publish");
+                bool prompt = fields.GetNode<Label>("M5Status").Text == Text("请输入房间名称。", "Enter a room name.");
+                M0LiveDiagnostics.WriteLine($"M5.Controls disabled={host.Disabled} defaultTitle={title} eight={!limits.IsItemDisabled(6)} namePrompt={prompt}");
+                break;
             case "m5_check_empty_fields":
                 bool empty = new[] { "M5Name", "M5Service", "M5PublishKey" }
                     .All(field => fields.GetNode<LineEdit>(field).Text.Length == 0);
@@ -307,14 +404,16 @@ internal static class M5LobbyMenu
                 M0LiveDiagnostics.WriteLine($"M5.PublishKeyEmpty={fields.GetNode<LineEdit>("M5PublishKey").Text.Length == 0}");
                 break;
             case "m5_port": if (args.Length == 3) margin.GetNode<LineEdit>("Fields/HostPort").Text = args[2]; break;
-            case "m5_refresh": Press(fields.GetNode<Button>("M5Refresh")); break;
+            case "m5_refresh": Press(fields.GetNode<Button>("M5Actions/M5Refresh")); break;
             case "m5_publish": Press(fields.GetNode<Button>("M5Publish")); break;
+            case "m5_resume": Press(fields.GetNode<Button>("M5Resume")); break;
+            case "m5_select_room":
             case "m5_join":
                 var list = fields.GetNode<ItemList>("M5Rooms");
                 if (list.ItemCount == 0) return;
                 list.Select(0);
                 list.EmitSignal(ItemList.SignalName.ItemSelected, 0);
-                Press(fields.GetNode<Button>("M5Join"));
+                if (args[1] == "m5_join") Press(fields.GetNode<Button>("M5Actions/M5Join"));
                 break;
         }
 

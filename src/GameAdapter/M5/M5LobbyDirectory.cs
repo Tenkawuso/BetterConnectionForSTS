@@ -122,11 +122,17 @@ internal sealed class M5LobbyDirectory : IDisposable
         return await _http.SendAsync(request, token);
     }
 
-    public async Task<RoomListing[]> ListAsync(CancellationToken token)
+    public async Task<(RoomListing[] Rooms, bool Invited, int Capacity)> ListAsync(CancellationToken token)
     {
         using var response = await SendAsync(HttpMethod.Get, "rooms", null, token);
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<RoomListing[]>(Json, token) ?? [];
+        bool invited = _endpoint.Fingerprint != null &&
+            response.Headers.TryGetValues(LobbyProtocol.PolicyHeader, out var policy) &&
+            policy.SequenceEqual(new[] { "InvitedUsers" });
+        int capacity = response.Headers.TryGetValues(LobbyProtocol.CapacityHeader, out var limit) &&
+            int.TryParse(limit.FirstOrDefault(), out int max) && max is >= 2 and <= LobbyProtocol.MaxCapacity
+            ? max : LobbyProtocol.MaxCapacity;
+        return (await response.Content.ReadFromJsonAsync<RoomListing[]>(Json, token) ?? [], invited, capacity);
     }
 
     public async Task<T> PostAsync<T>(string path, object data, CancellationToken token) where T : class

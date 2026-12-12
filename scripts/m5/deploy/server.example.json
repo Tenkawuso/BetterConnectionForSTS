@@ -6,6 +6,7 @@
   "AdvertisedAddress": null,
   "AdvertisedRelayPort": null,
   "IdleSeconds": 21600,
+  "RoomCreationPolicy": "AuthorizedHosts",
   "MaxRooms": 32,
   "MaxPlayersPerRoom": 8,
   "StatsIntervalSeconds": 60,

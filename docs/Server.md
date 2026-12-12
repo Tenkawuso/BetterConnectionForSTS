@@ -6,7 +6,13 @@
 
 ## 配置与邀请
 
-无参数启动读取程序旁的 server.json。也可指定配置，命令行字段优先于文件，未指定字段使用默认值。相对状态路径以配置文件所在目录为准。旧版 serve-lobby 和 serve-private-lobby 继续按原位置参数运行，忽略 JSON。配置启动始终使用私密 HTTPS，建房仍需发布凭证。
+无参数启动读取程序旁的 server.json。也可指定配置，命令行字段优先于文件，未指定字段使用默认值。相对状态路径以配置文件所在目录为准。旧版 serve-lobby 和 serve-private-lobby 继续按原位置参数运行，忽略 JSON。配置启动始终使用私密 HTTPS。
+
+### 谁可以开房
+
+- 默认配置 `"RoomCreationPolicy": "AuthorizedHosts"` 只允许持有发布凭证的房主开房。旧配置缺少此字段时沿用这一模式。
+- 好友自助开房时改为 `"RoomCreationPolicy": "InvitedUsers"`，保存后重启服务。所有持有当前有效邀请的玩家都能开房，包括此前拿到普通邀请的玩家。要缩小授权范围，请先执行 `rotate-invites` 并只向指定好友分发新邀请。
+- 使用新版客户端，好友只需一份 `.m5invite`。选服成功后显示「好友开房」，无需发布凭证。房间归属、续局和原座位核验仍各自独立。已有对局结束前请保持开房策略不变，避免房主重开时缺少所需的发布授权。
 
     ./BetterConnection.M5Lobby --config ./server.json --HttpsPort 25568 --RelayPort 25566
 
@@ -15,7 +21,7 @@
     ./BetterConnection.M5Lobby export-host ./private ./host-bundle "好友大厅" 203.0.113.8:30443
     ./BetterConnection.M5Lobby export-invite ./private ./friend.m5invite "好友大厅" 203.0.113.8:30443
 
-房主将 host-bundle 中两个文件放入模组 servers 目录，队友只需邀请文件。切勿分享状态目录。详情见 M5-private-invite.md。
+在默认模式下，房主将 host-bundle 中两个文件放入模组 servers 目录，队友只需邀请文件。切勿分享状态目录。详情见 M5-private-invite.md。
 
 ## 统计和限制
 

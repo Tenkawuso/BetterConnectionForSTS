@@ -16,6 +16,7 @@ internal sealed record ServerOptions
     public int RelayPort { get; init; } = 25566;
     public int? AdvertisedRelayPort { get; init; }
     public int IdleSeconds { get; init; } = 21600;
+    public string RoomCreationPolicy { get; init; } = "AuthorizedHosts";
     public int MaxRooms { get; init; } = 32;
     public int MaxPlayersPerRoom { get; init; } = 8;
     public int LogMaxBytes { get; init; } = 4194304;
@@ -51,7 +52,8 @@ internal sealed record ServerOptions
             else throw new InvalidDataException();
         }
         var config = settings.Deserialize<ServerOptions>() ?? throw new InvalidDataException();
-        if (string.IsNullOrWhiteSpace(config.StateDirectory) ||
+        if (config.RoomCreationPolicy is not ("AuthorizedHosts" or "InvitedUsers") ||
+            string.IsNullOrWhiteSpace(config.StateDirectory) ||
             config.HttpsPort is < 1 or > 65535 || config.RelayPort is < 1 or > 65535 ||
             config.AdvertisedRelayPort is < 1 or > 65535 || config.IdleSeconds is < 5 or > 86400 ||
             config.MaxRooms is < 1 or > 32 || config.MaxPlayersPerRoom is < 2 or > 8 ||

@@ -10,6 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from test_lobby import COMPAT, publisher, request
 from test_private_invite import export_invitation
@@ -58,7 +59,7 @@ class ConfigTest(unittest.TestCase):
         self.reject()
         for bad in [dict(HttpsPort=65536), dict(ListenAddress="0.0.0.0"), dict(AdvertisedAddress="localhost"),
                     dict(RelayPort=0), dict(LogBackups=0), dict(MaxPlayersPerRoom=9), dict(MaxRooms=0),
-                    dict(RoomCreationPolicy="InvitedUsers"), dict(StatsIntervalSeconds=-1)]:
+                    dict(RoomCreationPolicy="Everyone"), dict(StatsIntervalSeconds=-1)]:
             self.write(**bad)
             self.reject()
         self.config.write_text('{"HttpsPort":1,"HttpsPort":2}')
@@ -94,6 +95,50 @@ class ConfigTest(unittest.TestCase):
             service.wait("rooms=0 hostReportedPlayers=0 onlineRoutes=0")
         self.assertTrue((install / "saved/lobby-tls.pfx").is_file())
         self.assertFalse((self.cwd / "saved").exists())
+
+    def test_invitation_policy_and_room_ownership(self):
+        address = f"https://127.0.0.1:{self.http}"
+        self.write(RoomCreationPolicy="InvitedUsers", MaxPlayersPerRoom=3)
+        with self.start("friends") as server, ExitStack() as scope:
+            invite = export_invitation(self.binary, self.state, self.root / "a.m5invite", self.http)
+            cert = ssl.get_server_certificate(("127.0.0.1", self.http), timeout=4)
+            context = ssl.create_default_context(cadata=cert)
+            auth = dict(context=context, access=invite["accessKey"])
+            def policy():
+                req = Request(address + "/rooms", headers={"X-M5-Access": auth["access"]})
+                with urlopen(req, context=context, timeout=3) as reply:
+                    self.assertEqual(reply.headers["X-M5-Max-Players"], "3")
+                    return reply.headers["X-M5-Room-Creation"]
+            self.assertEqual(policy(), "InvitedUsers")
+            host = dict(publisher(self.state), publishKey="", ascension=5)
+            def denied(body, key=None):
+                with self.assertRaises(HTTPError) as exc:
+                    request(address, "/rooms/publish", body, context=context, access=key)
+                self.assertEqual(exc.exception.code, 401)
+            denied(host)
+            denied(publisher(self.state), "00" * 32)
+            room = request(address, "/rooms/publish", host, **auth)
+            peer(scope, self.udp, room["route"])
+            request(address, "/rooms/publish", dict(host, open=False), **auth)
+            listing, = request(address, "/rooms", **auth)
+            self.assertEqual(listing["ascension"], 5)
+            self.assertEqual(set(listing), {"id", "name", "game", "protocol", "players", "capacity", "ascension"})
+            with self.assertRaises(HTTPError) as exc:
+                request(address, "/rooms/" + room["id"] + "/withdraw",
+                        dict(hostKey="00" * 32, instance=host["instance"]), **auth)
+            self.assertEqual(exc.exception.code, 404)
+            self.assertEqual(request(address, "/rooms", **auth), [listing])
+            server.command("rotate-invites")
+            server.wait("lobbyAccessRotated")
+            denied(host, auth["access"])
+            rotated = export_invitation(self.binary, self.state, self.root / "b.m5invite", self.http)
+            auth["access"] = rotated["accessKey"]
+            self.assertEqual(request(address, "/rooms/publish", host, **auth)["id"], room["id"])
+        self.write(MaxPlayersPerRoom=3)
+        with self.start("restricted"):
+            self.assertEqual(policy(), "AuthorizedHosts")
+            denied(host, auth["access"])
+            request(address, "/rooms/publish", publisher(self.state), **auth)
 
     def test_restart_traffic_limits_and_rotation(self):
         self.write(HttpsPort=free(socket.SOCK_STREAM), MaxRooms=1, MaxPlayersPerRoom=2)
