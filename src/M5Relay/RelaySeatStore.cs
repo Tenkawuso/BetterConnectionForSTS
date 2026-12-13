@@ -14,9 +14,12 @@ internal sealed class RelaySeatStore(string directory, Guid run)
     private const string Pattern = "*.relay-seats";
     private readonly string _path = Path.Combine(directory, run.ToString("N") + ".relay-seats");
 
+    public bool IsExpired(DateTimeOffset now) =>
+        File.Exists(_path) && File.GetLastWriteTimeUtc(_path) <= now.UtcDateTime - Lifetime;
+
     public SavedRelaySeat[] Read(DateTimeOffset now)
     {
-        if (!File.Exists(_path) || File.GetLastWriteTimeUtc(_path) <= now.UtcDateTime - Lifetime) return [];
+        if (!File.Exists(_path) || IsExpired(now)) return [];
         try
         {
             if (new FileInfo(_path).Length > 4096) return [];

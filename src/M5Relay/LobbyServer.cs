@@ -28,6 +28,7 @@ internal sealed class LobbyCatalog(RelayServer relay, string state, byte[] publi
         public int Capacity => Multi?.Capacity ?? 2;
         public string Protocol { get; } = protocol;
         public DateTimeOffset ListedUntil;
+        public DateTimeOffset GuestRefreshUntil;
         public string Name = "";
         public int Players;
         public int? Ascension;
@@ -255,7 +256,14 @@ internal sealed class LobbyCatalog(RelayServer relay, string state, byte[] publi
             {
                 return Results.NotFound();
             }
-            try { return Results.Ok(new JoinedRoom(relay.ReplaceGuest(room.Route.Room), Convert.ToHexString(key))); }
+            try
+            {
+                var ticket = relay.ReplaceGuest(room.Route.Room);
+                // Rotation clears the old UDP peer. Protect the replacement while
+                // it authenticates, independently of the durable proof lifetime.
+                if (request.Recovery != null) room.GuestRefreshUntil = now.AddSeconds(20);
+                return Results.Ok(new JoinedRoom(ticket, Convert.ToHexString(key)));
+            }
             catch (InvalidOperationException) { return Results.NotFound(); }
         }
     }
@@ -297,7 +305,8 @@ internal sealed class LobbyCatalog(RelayServer relay, string state, byte[] publi
     private bool HasReservation(Guid id, Room room, DateTimeOffset now)
     {
         string path = GuestPath(id);
-        return File.Exists(path) && (relay.HasLivePeer(room.Route.Room, Role.Guest) || File.GetLastWriteTimeUtc(path) > now.UtcDateTime.AddSeconds(-20));
+        return GuestValid(path, now) && (room.GuestRefreshUntil > now ||
+            relay.HasLivePeer(room.Route.Room, Role.Guest) || File.GetLastWriteTimeUtc(path) > now.UtcDateTime.AddSeconds(-20));
     }
 
     private bool HasHost(Room room) => room.Multi?.HostsOnline ??

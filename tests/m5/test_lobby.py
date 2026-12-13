@@ -291,6 +291,9 @@ class LobbyTest(unittest.TestCase):
         os.utime(record, (stale, stale))
         self.assertTrue(request(address, path, remaining)['listed'])
         self.assertLess(record.stat().st_mtime, time.time() - 7 * 86400)
+        with self.assertRaises(HTTPError) as stale_proof:
+            request(address, join, recovery[1])
+        self.assertEqual(stale_proof.exception.code, 410)
 
     def test_checkpoint_protocol_restores_accepted_pregame_seats(self):
         state = self.folder / 'private'
@@ -702,7 +705,10 @@ class LobbyTest(unittest.TestCase):
         self.assertEqual(full.exception.code, 409)
         self.assertEqual(request(address, join, {**COMPAT, 'recovery': guest['recovery']})['recovery'], guest['recovery'])
         request(address, '/rooms/publish', host)
-        self.assertNotEqual(request(address, join, COMPAT)['recovery'], guest['recovery'])
+        with self.assertRaises(HTTPError) as reserved:
+            request(address, join, COMPAT)
+        self.assertEqual(reserved.exception.code, 409)
+        self.assertEqual(request(address, join, {**COMPAT, 'recovery': guest['recovery']})['recovery'], guest['recovery'])
 
     def test_active_traffic_renews_managed_route(self):
         _, address, port = self.server(idle=5)

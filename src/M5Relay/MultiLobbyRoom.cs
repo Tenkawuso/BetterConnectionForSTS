@@ -82,6 +82,7 @@ internal sealed class MultiLobbyRoom
 
     public void Observe(ulong[] roster, bool inRun, DateTimeOffset now)
     {
+        ExpireProofs(now);
         bool starting = inRun && !_inRun;
         _inRun |= inRun;
         foreach (var seat in _seats)
@@ -114,6 +115,7 @@ internal sealed class MultiLobbyRoom
 
     public IResult Join(JoinRoom request, bool listed, DateTimeOffset now)
     {
+        ExpireProofs(now);
         if (request.Recovery != null)
         {
             if (!LobbyCatalog.TryKey(request.Recovery, out var key)) return Results.NotFound();
@@ -163,6 +165,15 @@ internal sealed class MultiLobbyRoom
 
     private IEnumerable<SavedRelaySeat> MembersExcept(Seat except) =>
         _seats.Where(seat => seat != except && seat.Guest != null).Select(seat => seat.Guest!.Seat);
+
+    private void ExpireProofs(DateTimeOffset now)
+    {
+        // A later save must not copy expired proofs back into a fresh record.
+        if (_store?.IsExpired(now) != true) return;
+        foreach (var seat in _seats)
+            if (seat.Guest != null) Revoke(seat);
+        _pendingRosterSave = false;
+    }
 
     private void Release(Seat seat)
     {

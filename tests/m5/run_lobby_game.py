@@ -132,6 +132,8 @@ def main():
     parser.add_argument('--expect-unsupported-publish', action='store_true', help='Check the response of an older two-seat directory')
     parser.add_argument('--checkpoint', choices=('primary', 'backup'))
     parser.add_argument('--restart-checkpoint-relay', action='store_true')
+    parser.add_argument('--rotate-checkpoint-ticket', action='store_true',
+                        help='Replace the isolated publisher ticket before checkpoint reopen')
     args = parser.parse_args()
     if not __debug__:
         parser.error('acceptance requires Python assertions; remove -O or PYTHONOPTIMIZE')
@@ -159,6 +161,8 @@ def main():
         parser.error('--verify-rtt requires a private recovery run')
     if args.checkpoint and (args.uninterrupted or args.expect_unsupported_publish):
         parser.error('the selected fixture would skip the checkpoint')
+    if args.rotate_checkpoint_ticket and (not args.restart_checkpoint_relay or args.invited):
+        parser.error('ticket rotation requires a checkpoint relay restart in authorized-host mode')
     if args.restart_checkpoint_relay and (not args.private or not args.checkpoint or args.players < 3):
         parser.error('node restart needs a private multi-seat checkpoint run')
     if args.reverse_rejoin and (args.players < 5 or args.uninterrupted):
@@ -499,10 +503,19 @@ def main():
             if args.checkpoint:
                 def restart():
                     relay.stop()
+                    if args.rotate_checkpoint_ticket:
+                        secrets_seen.append(publish_key)
+                        (state / 'publish.ticket').rename(state / 'old-publish.ticket')
                     replacement, _, _, _ = launch_private(binary, folder, name='restarted',
                                                             http=directory_port, udp=relay_port,
                                                             advertised_port=advertised_relay_port, invited=args.invited)
-                    return cleanup.enter_context(replacement)
+                    cleanup.enter_context(replacement)
+                    if args.rotate_checkpoint_ticket:
+                        _, updated = export_host_bundle(binary, state, folder / 'new-host-bundle', directory_port)
+                        assert updated.name == credential.name and updated.read_bytes() != credential.read_bytes()
+                        shutil.copyfile(updated, credential)
+                        report['publisherTicketChanged'] = True
+                    return replacement
 
                 last_ports = {client: int(initial_routes[client][1]) for client in guests}
                 last_ports[guest] = new_port

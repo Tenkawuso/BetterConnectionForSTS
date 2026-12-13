@@ -221,7 +221,11 @@ internal static class M5LobbyRuntime
             M5LobbyDirectory? directory = null;
             try
             {
-                directory = new M5LobbyDirectory(LobbyEndpoint.Restore(route.Service, route.Fingerprint));
+                var endpoint = LobbyEndpoint.Restore(route.Service, route.Fingerprint);
+                directory = new M5LobbyDirectory(endpoint);
+                // A checkpoint predates any later policy change or ticket rotation.
+                // Keep manual authorization for hosts without a matching ticket file.
+                var publishKey = fromCheckpoint ? M5LobbyInvitations.ReadPublishKey(endpoint) ?? route.PublishKey : route.PublishKey;
                 while (!_stop.IsCancellationRequested && service.IsConnected)
                 {
                     bool inRun = ReferenceEquals(RunManager.Instance?.NetService, service);
@@ -249,7 +253,7 @@ internal static class M5LobbyRuntime
                         string protocol = IsMulti ? LobbyProtocol.CheckpointVersion : LobbyProtocol.Version;
                         Guid? repair = !IsMulti && _repairs.Count > 0 ? _repairs.First() : null;
                         HostedRoom room = await directory.PostAsync<HostedRoom>("rooms/publish",
-                            new PublishRoom(route.PublishKey, route.Key, _instance, route.Name, LobbyProtocol.GameBuild,
+                            new PublishRoom(publishKey, route.Key, _instance, route.Name, LobbyProtocol.GameBuild,
                                 protocol, publish, players, id == Guid.Empty, repair, route.Capacity, IsMulti ? guests : null,
                                 inRun || fromCheckpoint, IsMulti ? _repairs.ToArray() : null,
                                 IsMulti && fromCheckpoint, inRun ? null : ascension?.Invoke()), CancellationToken.None);
@@ -275,6 +279,12 @@ internal static class M5LobbyRuntime
                             status.Text = room.Listed ? LanLobbyMenu.Text("已发布到房间列表", "Listed in the room directory") :
                                 _listed ? LanLobbyMenu.Text("正在等待中继连接…", "Waiting for the relay…") :
                                     LanLobbyMenu.Text("已从列表撤下", "Unlisted");
+                    }
+                    catch (HttpRequestException ex) when (fromCheckpoint &&
+                        ex.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+                    {
+                        if (!_stop.IsCancellationRequested) RecoveryBanner.ShowHostAuthorizationRequired();
+                        break;
                     }
                     catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.PreconditionFailed)
                     {

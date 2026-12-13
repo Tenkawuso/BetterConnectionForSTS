@@ -50,6 +50,13 @@ internal static class RecoveryBanner
             "Waiting for the host to open the original checkpoint. Rejoin when the host is online.");
     }
 
+    internal static void ShowHostAuthorizationRequired()
+    {
+        Show(Phase.Failed);
+        _failure = LanLobbyMenu.Text("续局发布未获授权。请更新大厅邀请和开房凭证后重新续局。",
+            "Checkpoint publication denied. Update the lobby invitation and host ticket, then reopen the checkpoint.");
+    }
+
     internal static void ShowRelayExpired(bool host)
     {
         Show(Phase.Failed);
