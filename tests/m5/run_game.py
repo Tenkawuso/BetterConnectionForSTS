@@ -21,7 +21,8 @@ def fight_to_rewards(seats, offsets):
     }
     status = (r'Run\.Progress .*overlay=(\w+) inCombat=(\w+) side=(\w+) round=\d+ '
               r'hp=-?\d+ e=(-?\d+) endTurn=(\w+) .*gameOver=(\w+) actionState=(\w+)')
-    end = time.monotonic() + 150
+    # The hand checks and card clicks below are serial per player.
+    end = time.monotonic() + max(150, 45 * len(seats))
     winners = set()
     while time.monotonic() < end:
         for seat in seats:

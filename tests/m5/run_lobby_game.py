@@ -10,6 +10,8 @@ import shutil
 import sys
 from threading import Event
 
+from recovery_series import recovery_series
+from continuous import NetworkProfile, drive
 from test_lobby import launch, request
 from test_private_invite import export_host_bundle, export_invitation, launch_private
 from test_relay import new_socket
@@ -114,7 +116,11 @@ def main():
     parser.add_argument('--relay', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--uninterrupted', action='store_true')
-    parser.add_argument('--players', type=int, choices=(2, 3, 5), default=2)
+    parser.add_argument('--players', type=int, choices=(2, 3, 5, 8), default=2)
+    parser.add_argument('--recovery-series', action='store_true', help='20 consecutive combat recovery trials on 8 seats')
+    parser.add_argument('--continuous-seconds', type=int, help='Drive normal play until game over or this limit')
+    parser.add_argument('--weak', choices=('light','heavy'), help='Apply M3 impairment during continuous play')
+    parser.add_argument('--network-seed', type=int, default=20261205)
     parser.add_argument('--shop', choices=('normal', 'reconnect', 'busy'))
     parser.add_argument('--private', action='store_true', help='Import invitations and exercise pinned HTTPS')
     parser.add_argument('--invited', action='store_true')
@@ -125,6 +131,21 @@ def main():
     parser.add_argument('--checkpoint', choices=('primary', 'backup'))
     parser.add_argument('--restart-checkpoint-relay', action='store_true')
     args = parser.parse_args()
+    if not __debug__:
+        parser.error('acceptance requires Python assertions; remove -O or PYTHONOPTIMIZE')
+    if args.recovery_series and (args.players != 8 or not args.private or args.continuous_seconds is not None or
+            args.verify_rtt or args.shop or args.checkpoint or args.reverse_rejoin or args.uninterrupted or
+            args.expect_unsupported_publish or args.stall_first_host_route):
+        parser.error('--recovery-series requires a separate eight-seat --private run')
+    if args.invited and args.players > 5:
+        parser.error('the InvitedUsers policy fixture caps rooms at five; omit --invited for eight')
+    if args.continuous_seconds is not None and (args.continuous_seconds < 1 or not args.private or args.shop or
+            args.checkpoint or args.reverse_rejoin or args.verify_rtt or args.expect_unsupported_publish or
+            args.uninterrupted or args.stall_first_host_route or args.restart_checkpoint_relay):
+        parser.error('--continuous-seconds needs a separate positive-duration --private run')
+    if args.weak and (not args.continuous_seconds or args.players != (2 if args.weak == 'light' else 8)):
+        parser.error('light requires 2 players; heavy requires 8; both require --continuous-seconds')
+    profile = NetworkProfile(args.weak, args.network_seed) if args.weak else None
     if args.shop and (args.uninterrupted or args.verify_rtt or args.reverse_rejoin or args.checkpoint or
                       args.restart_checkpoint_relay or args.expect_unsupported_publish):
         parser.error('--shop is a separate run and cannot replace a requested combat or checkpoint check')
@@ -174,11 +195,12 @@ def main():
             context = access = None
             advertised_relay_port = 0
             if args.private:
-                if args.verify_rtt or args.stall_first_host_route:
+                if args.verify_rtt or args.stall_first_host_route or profile:
                     with new_socket() as udp_probe:
                         udp_port = udp_probe.getsockname()[1]
                     delay = 0.06 if args.verify_rtt else 0
-                    udp_delay = UdpRelay('127.0.0.1', udp_port, delay_seconds=delay, drop_packet=drop_packet)
+                    udp_delay = UdpRelay('127.0.0.1', udp_port, delay_seconds=delay, drop_packet=drop_packet,
+                                         schedule=profile.schedule if profile else None)
                     cleanup.callback(udp_delay.close)
                     advertised_relay_port = udp_delay.port
                     relay, directory_port, relay_port, context = launch_private(
@@ -368,6 +390,22 @@ def main():
             net_id, seat_id, _ = tickets[guest]
             assert {int(ticket[1]) for ticket in tickets.values()} == set(range(1, args.players))
             wait_for('automatic unlist when the battle begins', lambda: rooms() == [])
+            if args.continuous_seconds or args.recovery_series:
+                if args.recovery_series:
+                    recovery_series(seats, tickets, initial_routes, report, folder, wait_for, pulse_until)
+                else:
+                    drive(seats, folder, report, args.continuous_seconds, profile)
+                    for seat in seats:
+                        log = seat.log()
+                        if 'HostPauseBarrier.Engaged' in log or 'Client.TransportDisconnected' in log:
+                            raise RuntimeError('continuous session interrupted by disconnect')
+                counts = {route: traffic(relay, route) for route, _ in initial_routes.values()}
+                report['guestRoutesWithTraffic'] = counts
+                report['relayTraffic'] = {key: sum(route[key] for route in counts.values())
+                                          for key in next(iter(counts.values()))}
+                if profile and not profile.count:
+                    raise RuntimeError('no data packets crossed the impairment proxy')
+                return
             if args.uninterrupted:
                 report['matchingFirstBattleRewardDigest'] = fight_to_rewards(seats, {seat: len(seat.log()) for seat in seats})
                 report['relayTraffic'] = traffic(relay)

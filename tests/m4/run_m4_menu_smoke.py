@@ -1,7 +1,8 @@
 """Exercise the public LAN menu using two isolated Windows game processes."""
 
 import argparse
-from collections import deque
+import hashlib
+import heapq
 import json
 import os
 from pathlib import Path
@@ -35,7 +36,7 @@ def count_mod_errors(output, logs):
 
 
 class UdpRelay:
-    def __init__(self, host_address, host_port, delay_seconds=0, drop_packet=None):
+    def __init__(self, host_address, host_port, delay_seconds=0, drop_packet=None, schedule=None):
         self.client_facing = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.client_facing.bind(('127.0.0.1', 0))
         self.port = self.client_facing.getsockname()[1]
@@ -47,11 +48,13 @@ class UdpRelay:
         self.dropped_packets = 0
         self.delay_seconds = delay_seconds
         self.drop_packet = drop_packet
+        self.schedule = schedule
         self.thread = threading.Thread(target=self.forward, daemon=True)
         self.thread.start()
 
     def forward(self):
-        pending = deque()
+        pending = []
+        serial = 0
 
         def deliver(route, payload, target):
             if target is None:
@@ -61,7 +64,7 @@ class UdpRelay:
 
         while not self.stopping.is_set():
             while pending and pending[0][0] <= time.monotonic():
-                _, route, payload, target = pending.popleft()
+                _, _, route, payload, target = heapq.heappop(pending)
                 try:
                     deliver(route, payload, target)
                 except ConnectionResetError:
@@ -84,8 +87,13 @@ class UdpRelay:
                         destination, target = self.client_facing, self.downstream[route]
                     if self.blackout.is_set() or (self.drop_packet and self.drop_packet(payload)):
                         self.dropped_packets += 1
-                    elif self.delay_seconds:
-                        pending.append((time.monotonic() + self.delay_seconds, destination, payload, target))
+                        continue
+                    delay = self.schedule(payload) if self.schedule else self.delay_seconds
+                    if delay is None:
+                        self.dropped_packets += 1
+                    elif delay:
+                        serial += 1
+                        heapq.heappush(pending, (time.monotonic() + delay, serial, destination, payload, target))
                     else:
                         deliver(destination, payload, target)
                 except ConnectionResetError:
@@ -565,9 +573,21 @@ def main():
     parser.add_argument('--latency-check', action='store_true', help='Verify lobby and combat nameplates with an 80 ms one-way relay delay')
     parser.add_argument('--full', action='store_true', help='Check connection errors, battle, restart and backup')
     parser.add_argument('--ended-turn-reconnect', action='store_true', help='Check reconnect after ending a turn, then win in combat')
+    parser.add_argument('--upgrade-from', type=Path, help='Isolated older game copy for the first client launch')
     parser.add_argument('--primary', action='store_true', help='Use the primary checkpoint in the full case')
     parser.add_argument('--players', type=int, choices=(2, 5, 8), default=2)
     args = parser.parse_args()
+    if not __debug__:
+        parser.error('acceptance requires Python assertions; remove -O or PYTHONOPTIMIZE')
+    if args.upgrade_from:
+        def identity(game):
+            path = game.resolve()/'mods/BetterConnectionForSts/BetterConnection.GameAdapter.dll'
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        old, new = identity(args.upgrade_from), identity(args.game)
+        if old == new:
+            parser.error('upgrade requires distinct GameAdapter builds')
+    if args.upgrade_from and (args.players != 2 or not args.full or args.latency_check or args.ended_turn_reconnect):
+        parser.error('--upgrade-from requires the two-player --full checkpoint run')
     if args.latency_check and (args.players != 2 or args.full):
         parser.error('--latency-check runs a separate two-player lobby and combat scenario')
     if args.ended_turn_reconnect and (args.players != 2 or args.full or args.latency_check):
@@ -581,11 +601,18 @@ def main():
         for index, client in enumerate(clients, 1):
             client.display_name = f'队友{index}_' + '测试长名' * 6
     report = {'port': args.port, 'usedOrdinaryLanMenu': True, 'realSteam': False}
+    if args.upgrade_from:
+        report.update(previousAdapterSha256=old, replacementAdapterSha256=new)
     relay = None
     try:
         host.start()
         for client in clients:
+            if args.upgrade_from:
+                client.game = args.upgrade_from.resolve()
             client.start()
+            if args.upgrade_from:
+                report['upgradeFrom'] = json.loads((client.game/'mods/BetterConnectionForSts/mod_manifest.json').read_bytes())['version']
+                client.game = args.game.resolve()
         for seat in (host, *clients):
             configure_display_name(seat)
         direct_address = '127.0.0.1' if args.bind == '0.0.0.0' else args.bind
