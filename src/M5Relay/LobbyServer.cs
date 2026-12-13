@@ -190,7 +190,7 @@ internal sealed class LobbyCatalog(RelayServer relay, string state, byte[] publi
             if (!multi)
             {
                 string guestPath = GuestPath(id);
-                if (File.Exists(guestPath) && File.GetLastWriteTimeUtc(guestPath) < now.UtcDateTime.AddDays(-1))
+                if (GuestValid(guestPath, now) && File.GetLastWriteTimeUtc(guestPath) < now.UtcDateTime.AddDays(-1))
                     File.SetLastWriteTimeUtc(guestPath, now.UtcDateTime);
             }
             return Results.Ok(new HostedRoom(id, room.Route, room.Listed, room.Multi?.Routes));
@@ -250,7 +250,7 @@ internal sealed class LobbyCatalog(RelayServer relay, string state, byte[] publi
                 using var file = new FileStream(path, options);
                 file.Write(key);
             }
-            else if (!TryKey(request.Recovery, out key) || !File.Exists(path) ||
+            else if (!TryKey(request.Recovery, out key) || !GuestValid(path, now) ||
                      !CryptographicOperations.FixedTimeEquals(key, File.ReadAllBytes(path)))
             {
                 return Results.NotFound();
@@ -262,17 +262,20 @@ internal sealed class LobbyCatalog(RelayServer relay, string state, byte[] publi
 
     private string GuestPath(Guid id) => Path.Combine(state, id.ToString("N") + ".guest");
 
+    private static bool GuestValid(string path, DateTimeOffset now) =>
+        File.Exists(path) && File.GetLastWriteTimeUtc(path) > now.UtcDateTime - RelaySeatStore.Lifetime;
+
     private void PruneInactiveRecords(DateTimeOffset now)
     {
         if (_nextPrune > now) return;
         _nextPrune = now.AddHours(1);
-        var cutoff = now.AddDays(-7);
+        var cutoff = now - RelaySeatStore.Lifetime;
         foreach (var entry in _owners.Where(x => !_rooms.ContainsKey(x.Key) && x.Value.LastSeen < cutoff).ToArray())
             _owners.Remove(entry.Key);
         foreach (string path in Directory.EnumerateFiles(state, "*.guest"))
         {
             if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out Guid id) && !_rooms.ContainsKey(id) &&
-                File.GetLastWriteTimeUtc(path) < cutoff.UtcDateTime) File.Delete(path);
+                File.GetLastWriteTimeUtc(path) <= cutoff.UtcDateTime) File.Delete(path);
         }
     }
 
@@ -388,11 +391,11 @@ internal sealed class LobbyServer(RelayServer relay, string state, int port, IPA
         string path = Path.Combine(state, LobbyInvitation.PublishTicketName);
         if (!File.Exists(path))
         {
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            using var writer = new StreamWriter(new FileStream(path, options));
-            writer.WriteLine(Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
+            var ticket = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)) + "\n";
+            PrivateLobbyIdentity.WritePrivate(path, System.Text.Encoding.ASCII.GetBytes(ticket), overwrite: false);
         }
+        else if (OperatingSystem.IsWindows())
+            PrivateLobbyIdentity.ProtectLegacyTicket(path);
         byte[] key;
         try { key = Convert.FromHexString(File.ReadAllText(path).Trim()); }
         catch (FormatException) { throw new InvalidDataException("Invalid publish ticket."); }

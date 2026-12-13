@@ -225,6 +225,34 @@ class LobbyTest(unittest.TestCase):
         self.assertEqual([room['id'] for room in request(address, '/rooms')], [room5])
         rejects(404, lambda: join(room3, recovery=renewed['recovery']))
 
+    def test_initial_run_roster_revokes_confirmed_and_pending_guests(self):
+        _, address, udp = self.server()
+        mode = {**COMPAT, 'protocol': 'm5-c3'}
+        host = {**self.publisher(), **mode, 'capacity': 4, 'roster': []}
+        path = '/rooms/publish'
+        room = request(address, path, host)
+        for route in room['routes']:
+            self.peer(udp, wire_ticket(route))
+        self.assertTrue(request(address, path, host)['listed'])
+        join = f"/routes/{room['id']}/join"
+        proofs = {}
+        for peer in (81, 82, 83):
+            guest = request(address, join, {**mode, 'peerId': peer})
+            self.peer(udp, wire_ticket(guest['route']))
+            proofs[peer] = {**mode, 'peerId': peer, 'recovery': guest['recovery']}
+        request(address, path, {**host, 'players': 3, 'roster': [81, 82]})
+        started = {**host, 'open': False, 'listed': False, 'inRun': True}
+        request(address, path, {**started, 'players': 2, 'roster': [82]})
+        # A later disconnect must not remove a member of the starting roster.
+        request(address, path, started)
+        for peer in (81, 83):
+            with self.assertRaises(HTTPError) as rejected:
+                request(address, join, proofs[peer])
+            self.assertEqual(rejected.exception.code, 410)
+        record = next((self.folder / 'private').glob('*.relay-seats'))
+        self.assertEqual([s['Peer'] for s in json.loads(record.read_bytes())], [82])
+        self.assertEqual(request(address, join, proofs[82])['recovery'], proofs[82]['recovery'])
+
     def test_checkpoint_room_keeps_its_lease_when_seat_storage_fails(self):
         _, address, udp = self.server()
         mode = {**COMPAT, 'protocol': 'm5-c3'}
@@ -634,6 +662,29 @@ class LobbyTest(unittest.TestCase):
                 original.send(encode(mover, 2, 5, b'old address'))
                 moved.send(encode(mover, 2, 5, b'new address'))
                 self.assertEqual(receiving.recv(4096), encode(target, 4, 3, b'new address'))
+
+    def test_two_seat_recovery_expires_between_prunes(self):
+        _, address, port = self.server()
+        host = self.publisher()
+        room, _ = self.publish_bound(address, port, host)
+        join = f"/routes/{room['id']}/join"
+        guest = request(address, join, COMPAT)
+        proof = {**COMPAT, 'recovery': guest['recovery']}
+        path = self.folder / 'private' / (uuid.UUID(room['id']).hex + '.guest')
+        old = time.time() - 2 * 86400
+        os.utime(path, (old, old))
+        request(address, '/rooms/publish', host)
+        self.assertGreater(path.stat().st_mtime, old + 86400)
+        self.assertEqual(request(address, join, proof)['recovery'], guest['recovery'])
+        expired = time.time() - 8 * 86400
+        os.utime(path, (expired, expired))
+        for republish in (False, True):
+            if republish:
+                request(address, '/rooms/publish', host)
+            with self.assertRaises(HTTPError) as denied:
+                request(address, join, proof)
+            self.assertEqual(denied.exception.code, 404)
+        self.assertNotEqual(request(address, join, COMPAT)['recovery'], guest['recovery'])
 
     def test_native_occupancy_preserves_guest_credential_without_udp(self):
         _, address, port = self.server()

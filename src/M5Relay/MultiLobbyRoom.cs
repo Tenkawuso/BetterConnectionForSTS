@@ -23,6 +23,7 @@ internal sealed class MultiLobbyRoom
     private readonly RelaySeatStore? _store;
     private readonly List<Seat> _seats = [];
     private bool _inRun;
+    private bool _pendingRosterSave;
 
     public MultiLobbyRoom(RelayServer relay, int capacity, RelaySeatStore? store, SavedRelaySeat[]? restored, bool inRun)
     {
@@ -81,6 +82,7 @@ internal sealed class MultiLobbyRoom
 
     public void Observe(ulong[] roster, bool inRun, DateTimeOffset now)
     {
+        bool starting = inRun && !_inRun;
         _inRun |= inRun;
         foreach (var seat in _seats)
         {
@@ -91,8 +93,21 @@ internal sealed class MultiLobbyRoom
             bool present = roster.Contains(guest.Seat.Peer);
             if (present)
                 guest.Confirmed = true;
-            else if (guest.Confirmed ? !_inRun : !IsReserved(seat, now))
+            else if (starting)
+            {
+                // Revoke even live pregame bridges absent from the first run roster.
+                Revoke(seat);
+                _pendingRosterSave = _store != null;
+            }
+            else if (!_inRun && (guest.Confirmed || !IsReserved(seat, now)))
                 Release(seat);
+        }
+        // Persist the whole transition once. On a storage outage keep valid
+        // players online, retry on heartbeat and never renew stale proofs.
+        if (_pendingRosterSave)
+        {
+            _pendingRosterSave = !_store!.TrySave(_seats.Where(s => s.Guest != null).Select(s => s.Guest!.Seat));
+            return;
         }
         _store?.KeepAlive(now);
     }
@@ -152,6 +167,11 @@ internal sealed class MultiLobbyRoom
     private void Release(Seat seat)
     {
         if (_store?.TrySave(MembersExcept(seat)) == false) return;
+        Revoke(seat);
+    }
+
+    private void Revoke(Seat seat)
+    {
         seat.Guest = null;
         try { _relay.ReplaceGuest(seat.Route.Room); }
         catch (InvalidOperationException) { }

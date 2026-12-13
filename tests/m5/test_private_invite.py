@@ -75,12 +75,23 @@ def windows_acl(path, add_rule=False):
 
 
 def verify(binary, folder):
+    if os.name == "nt":
+        legacy = folder / "legacy"
+        legacy.mkdir()
+        ticket = legacy / "publish.ticket"
+        original = secrets.token_hex(32)
+        ticket.write_text(original, encoding="ascii")
+        service, *_ = launch_private(binary, folder, name="legacy-server", state=legacy)
+        with service:
+            assert windows_acl(ticket).startswith("D:P")
+            assert ticket.read_text(encoding="ascii") == original
+
     state = folder / "private"
     service, port, udp, context = launch_private(binary, folder)
     with service:
         endpoint = f"https://127.0.0.1:{port}"
         first = export_invitation(binary, state, folder / "initial.m5invite", port)
-        files = [state / "lobby-tls.pfx", state / "lobby-access.key"]
+        files = [state / "lobby-tls.pfx", state / "lobby-access.key", state / "publish.ticket"]
         if os.name == "nt":
             assert all(windows_acl(path).startswith("D:P") for path in [*files, folder / "initial.m5invite"])
             original_acls = [windows_acl(path, add_rule=True) for path in files]

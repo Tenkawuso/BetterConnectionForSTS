@@ -204,6 +204,21 @@ internal sealed class PrivateLobbyIdentity : IDisposable
     }
 
     [SupportedOSPlatform("windows")]
+    internal static void ProtectLegacyTicket(string path)
+    {
+        CheckWindowsPath(path);
+        var file = new FileInfo(path);
+        var security = file.GetAccessControl(AccessControlSections.Access);
+        if (security.AreAccessRulesProtected) return;
+        // Older installs inherited the parent directory ACL. Keep explicit grants.
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User ?? throw new InvalidOperationException("The Windows account SID is unavailable.");
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow));
+        file.SetAccessControl(security);
+    }
+
+    [SupportedOSPlatform("windows")]
     private static FileStream CreateWindowsPrivateFile(string path, string? previousPath)
     {
         var security = previousPath == null ? new FileSecurity()
