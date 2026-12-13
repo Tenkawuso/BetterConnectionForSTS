@@ -15,7 +15,7 @@
     <HasSts2Assemblies Condition="'$(HasSts2Assemblies)' == ''">false</HasSts2Assemblies>
 
     <!-- Expected baseline build from README.md -->
-    <ExpectedSts2Version>v0.114.0</ExpectedSts2Version>
-    <ExpectedSts2Commit>a7b9a9c0</ExpectedSts2Commit>
+    <ExpectedSts2Version>v0.115.0</ExpectedSts2Version>
+    <ExpectedSts2Commit>5b7e59a8</ExpectedSts2Commit>
   </PropertyGroup>
 </Project>

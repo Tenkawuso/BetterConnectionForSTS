@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using BetterConnection.GameAdapter.Hydration;
 using Godot;
@@ -47,11 +48,13 @@ internal static class RewardFixtureDiagnostics
         if (manager.DebugOnlyGetState() is not { } state || RewardRoomRecovery.Capture(manager, state) is not { } room) return;
 
         M0LiveDiagnostics.WriteLine($"Rewards.FixtureDigest value={RewardRoomRecovery.Digest(room)}");
+        M0LiveDiagnostics.WriteLine($"Rewards.FixtureRoom location={state.RunLocation} nextRoom={room.NextRoomId} room={RecoveryPacket.Hash(Convert.FromBase64String(room.Room))}");
         foreach (var set in room.Sets)
         {
             string selected = string.Join(",", set.Offers.Select(offer => offer.Selected));
             int deck = state.GetPlayer(set.NetId)?.Deck.Cards.Count ?? -1;
             M0LiveDiagnostics.WriteLine($"Rewards.FixtureSeat player={set.NetId} gold={set.Gold} set={set.Id} selected={selected} deck={deck}");
+            M0LiveDiagnostics.WriteLine($"Rewards.FixtureDetails player={set.NetId} nextId={set.NextId} playerDigest={set.PlayerDigest} offers={RecoveryPacket.Hash(JsonSerializer.SerializeToUtf8Bytes(set.Offers))}");
         }
     }
 

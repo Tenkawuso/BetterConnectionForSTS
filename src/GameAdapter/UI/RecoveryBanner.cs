@@ -43,6 +43,29 @@ internal static class RecoveryBanner
             "The host could not verify your restored state. Rejoin again or have the host continue from a checkpoint.");
     }
 
+    internal static void ShowRelayWaiting()
+    {
+        Show(Phase.Failed);
+        _failure = LanLobbyMenu.Text("等待房主从原检查点重开。房主上线后可点「重返上一局」。",
+            "Waiting for the host to open the original checkpoint. Rejoin when the host is online.");
+    }
+
+    internal static void ShowHostAuthorizationRequired()
+    {
+        Show(Phase.Failed);
+        _failure = LanLobbyMenu.Text("续局发布未获授权。请更新大厅邀请和开房凭证后重新续局。",
+            "Checkpoint publication denied. Update the lobby invitation and host ticket, then reopen the checkpoint.");
+    }
+
+    internal static void ShowRelayExpired(bool host)
+    {
+        Show(Phase.Failed);
+        _failure = host
+            ? LanLobbyMenu.Text("中继座位记录已失效，无法发布这次续局。", "The relay seat records are no longer valid for this checkpoint.")
+            : LanLobbyMenu.Text("找不到有效的中继恢复记录，请与房主核对原对局。",
+                "No valid relay recovery record was found. Check the original run with the host.");
+    }
+
     public static void ShowFailure(NetError error)
     {
         Show(Phase.Failed);
@@ -85,13 +108,17 @@ internal static class RecoveryBanner
             if (_runOwner is { } owner && (!owner.IsConnected || !ReferenceEquals(owner, RunManager.Instance?.NetService)))
                 Show(Phase.Idle);
             if (_hideAt != 0 && Time.GetTicksMsec() >= _hideAt) Show(Phase.Idle);
-            panel.Visible = _phase != Phase.Idle;
-            if (panel.Visible) label.Text = Description();
+            string description = Description();
+            panel.Visible = description.Length != 0;
+            if (panel.Visible) label.Text = description;
         };
         game.AddChild(layer);
         layer.AddChild(panel);
         panel.AddChild(label);
         layer.AddChild(timer);
+#if BC_M5
+        if (M5.M5LobbyRuntime.Enabled) M5.RelayLatencyDisplay.Install(game);
+#endif
     }
 
     internal static void LogTestState()
@@ -103,7 +130,21 @@ internal static class RecoveryBanner
         M0LiveDiagnostics.WriteLine($"M4.Banner phase={_phase} visible={visible} waiting={_waitingPlayers.Length} fits={fits}");
     }
 
-    private static string Description() => _phase switch
+    private static string Description()
+    {
+        string message = PhaseDescription();
+#if BC_M5
+        if (M5.M5LobbyRuntime.RetryingHostAuthorization)
+        {
+            string warning = LanLobbyMenu.Text("大厅授权失败，正在自动重试。请检查邀请和开房凭证。",
+                "Lobby authorization failed. Retrying automatically. Check your invitation and host ticket.");
+            return message.Length == 0 ? warning : message + "\n" + warning;
+        }
+#endif
+        return message;
+    }
+
+    private static string PhaseDescription() => _phase switch
     {
         Phase.Interrupted => LanLobbyMenu.Text("连接中断，正在等待重试…", "Connection interrupted. Waiting to retry…"),
         Phase.Claiming => LanLobbyMenu.Text("正在重连并认领原座位…", "Reconnecting to your original seat…"),

@@ -415,9 +415,11 @@ namespace BetterConnection.GameAdapter.Hydration
             runManager.CombatReplayWriter?.RecordInitialState(rejoin.serializableRun);
 
             var combatRoom = new CombatRoom(combatState);
-            // Match Host's subroom id (0) so RunLocation equals act X coord (c, r) room 0 for PlayerChoice/Action routing.
-            AccessTools.PropertySetter(typeof(AbstractRoom), "Id")?.Invoke(combatRoom, new object?[] { 0 });
+            // Match the host so queued actions and the next room use the same identifiers after hydration.
+            AccessTools.PropertySetter(typeof(AbstractRoom), "Id")?.Invoke(combatRoom, new object?[] { sync.ActiveCombatRoomId ?? 0 });
             runState.PushRoom(combatRoom);
+            if (sync.ActiveCombatNextRoomId is int nextRoomId)
+                AccessTools.PropertySetter(typeof(RunState), nameof(RunState.NextRoomId))?.Invoke(runState, new object[] { nextRoomId });
             AccessTools.Method(typeof(RunLocationTargetedMessageBuffer), "OnLocationChanged")?
                 .Invoke(runManager.RunLocationTargetedBuffer, new object[] { runState.RunLocation });
 
@@ -520,6 +522,7 @@ namespace BetterConnection.GameAdapter.Hydration
                 ClientHandCount = me?.PlayerCombatState?.Hand?.Cards?.Count ?? 0,
                 PendingChoiceRestored = pendingChoiceRestored,
                 RoomDigest = roomDigest,
+                SupportsShopVotes = roomLabel == "Shop",
                 CreatureIdentityDigest = sync.IsCombatInProgress && CombatManager.Instance.DebugOnlyGetState() is { } combat
                     ? CombatStateSnapshotMapper.CaptureCreatureIdentityDigest(combat)
                     : null,

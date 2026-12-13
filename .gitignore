@@ -29,6 +29,11 @@ __pycache__/
 *.pem
 *.pfx
 *.p12
+server.json
+*.m5invite
+*.ticket
+/private/
+server.log*
 
 # Editor settings and temporary files
 .vs/
@@ -57,6 +62,10 @@ data_sts2_windows_x86_64/
 *.log
 bookmark_*.json*
 ticket_*.json*
+*.ticket
+*.m5invite
+*.guest
+lobby.lock
 outbox_*.json*
 host_checkpoint.json*
 pending_lan_seats/

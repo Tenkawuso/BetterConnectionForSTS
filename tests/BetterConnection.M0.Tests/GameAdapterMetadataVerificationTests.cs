@@ -45,7 +45,7 @@ namespace BetterConnection.M0.Tests
 
             var sts2MethodsByType = ReadTypeMethodMap(sts2Dll, out string sts2Tfm, out string sts2InfoVersion);
             Assert.Contains("v9.0", sts2Tfm, StringComparison.Ordinal);
-            Assert.Contains("a7b9a9c0", sts2InfoVersion, StringComparison.Ordinal);
+            Assert.Contains("5b7e59a8", sts2InfoVersion, StringComparison.Ordinal);
 
             var patchTargets = ReadHarmonyPatchTargets(adapterDll, out Version? coreLibVersion);
             Assert.NotNull(coreLibVersion);

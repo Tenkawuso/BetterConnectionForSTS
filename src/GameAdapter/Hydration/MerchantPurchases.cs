@@ -74,11 +74,47 @@ internal static class MerchantPurchases
         private static bool Prefix()
         {
             RunManager manager = RunManager.Instance;
-            return manager.DebugOnlyGetState() is not { } state ||
-                (!RoomInputGate.IsPaused(manager, state) &&
-                    (state.CurrentRoom is not MerchantRoom || !HasHostPurchaseInFlight(manager.MerchantSynchronizer)));
+            return manager.DebugOnlyGetState() is not { } state || !RoomInputGate.IsPaused(manager, state);
         }
     }
+
+    // The game broadcasts votes before executing them. Suppressing a vote only on the
+    // host loses it permanently. Keep native tallying and defer only the host's move.
+    [HarmonyPatch(typeof(MapSelectionSynchronizer), "MoveToMapCoord")]
+    private static class ShopTravelPatch
+    {
+        private static bool Prefix(MapSelectionSynchronizer __instance)
+        {
+            var manager = RunManager.Instance;
+            if (manager.NetService is not NetHostGameService host || manager.MapSelectionSynchronizer != __instance ||
+                manager.DebugOnlyGetState() is not { CurrentRoom: MerchantRoom room } state ||
+                !HasHostPurchaseInFlight(manager.MerchantSynchronizer)) return true;
+
+            M0LiveDiagnostics.WriteLine("Shop.TravelDeferred pendingPurchase=True");
+            _ = TaskHelper.RunSafely(ResumeAsync(host, state, room, __instance, __instance.MapGenerationCount));
+            return false;
+        }
+
+        private static async Task ResumeAsync(NetHostGameService host, RunState state, MerchantRoom room,
+            MapSelectionSynchronizer sync, int generation)
+        {
+            while (true)
+            {
+                await Task.Delay(50);
+                var manager = RunManager.Instance;
+                if (manager?.NetService != host || manager.DebugOnlyGetState() != state || state.CurrentRoom != room ||
+                    manager.MapSelectionSynchronizer != sync || sync.MapGenerationCount != generation) return;
+                if (RoomInputGate.IsPaused(manager, state) || HasHostPurchaseInFlight(manager.MerchantSynchronizer)) continue;
+
+                M0LiveDiagnostics.WriteLine("Shop.TravelResumed");
+                AccessTools.Method(typeof(MapSelectionSynchronizer), "MoveToMapCoord").Invoke(sync, null);
+                return;
+            }
+        }
+    }
+
+    internal static void TrackNativePurchase(MerchantSynchronizer synchronizer, Task<bool> task) =>
+        Hosts.GetValue(synchronizer, _ => new HostPurchases()).NativePurchases.Add(task);
 
     // A native transaction can still be active for an item that opens a selection window.
     [HarmonyPatch(typeof(MerchantSynchronizer), "PurchaseEntry")]
@@ -88,7 +124,7 @@ internal static class MerchantPurchases
         {
             if (RunManager.Instance.NetService is NetHostGameService && !__result.IsCompleted)
             {
-                Hosts.GetValue(__instance, _ => new HostPurchases()).NativePurchases.Add(__result);
+                TrackNativePurchase(__instance, __result);
             }
         }
     }

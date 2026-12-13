@@ -6,6 +6,14 @@
     <RootNamespace>BetterConnection.GameAdapter</RootNamespace>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(EnableM5)' == 'true'">
+    <DefineConstants>$(DefineConstants);BC_M5</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(EnableM5)' == 'true'">
+    <Compile Include="..\M5Relay\RelayBridge.cs;..\M5Relay\RelayTicket.cs;..\M5Relay\RelayWire.cs;..\M5Relay\LobbyProtocol.cs;..\M5Relay\LobbyInvitation.cs" Link="M5\%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <Target Name="ValidateSts2GameDir" BeforeTargets="ResolveAssemblyReferences">
     <Error Condition="'$(HasSts2Assemblies)' != 'true'"
            Text="Could not locate sts2.dll at '$(Sts2DataDir)'. Pass -p:Sts2GameDir=&quot;&lt;Slay the Spire 2 install directory&gt;&quot;." />

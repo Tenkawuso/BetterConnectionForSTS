@@ -1,0 +1,16 @@
+# Linux x64 only. Run from the extracted directory with an existing private/ owned by this user.
+services:
+  lobby:
+    image: mcr.microsoft.com/dotnet/runtime-deps:8.0-bookworm-slim
+    network_mode: host
+    user: "${M5_UID:?set M5_UID}:${M5_GID:?set M5_GID}"
+    working_dir: /app
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./:/app:ro
+      - ./private:/state:rw
+    entrypoint: ["/app/BetterConnection.M5Lobby", "--config", "/app/server.json", "--StateDirectory", "/state"]

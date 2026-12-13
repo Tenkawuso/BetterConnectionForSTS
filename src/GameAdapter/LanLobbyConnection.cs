@@ -39,11 +39,12 @@ internal static class LanLobbyConnection
     public static HostEndpoint GetHostEndpoint(NetHostGameService service) =>
         HostEndpoints.TryGetValue(service, out var endpoint) ? endpoint : new HostEndpoint(LanEndpoint.LegacyPort, LanEndpoint.AutomaticBindAddress);
 
-    public static ENetClientConnectionInitializer CreateFirstJoin(string address, ushort port)
+    // The native ENet host uses 1. Reserve it and 0, the unset identifier.
+    public static ulong CreateGuestId() => BitConverter.ToUInt64(Guid.NewGuid().ToByteArray()) | (1UL << 62);
+
+    public static ENetClientConnectionInitializer CreateFirstJoin(string address, ushort port, ulong? guestId = null)
     {
-        // The native ENet host uses 1. Reserve it and 0, the unset identifier.
-        ulong netId = BitConverter.ToUInt64(Guid.NewGuid().ToByteArray()) | (1UL << 62);
-        var initializer = new ENetClientConnectionInitializer(netId, address, port);
+        var initializer = new ENetClientConnectionInitializer(guestId ?? CreateGuestId(), address, port);
         FirstJoins.Add(initializer, new object());
         return initializer;
     }
