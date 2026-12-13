@@ -16,6 +16,7 @@ internal sealed class MultiLobbyRoom
     private sealed record Reservation(SavedRelaySeat Seat, DateTimeOffset Until)
     {
         public bool Confirmed;
+        public bool ProofExpired;
     }
 
     private static readonly TimeSpan ReservationWindow = TimeSpan.FromSeconds(20);
@@ -107,7 +108,7 @@ internal sealed class MultiLobbyRoom
         // players online, retry on heartbeat and never renew stale proofs.
         if (_pendingRosterSave)
         {
-            _pendingRosterSave = !_store!.TrySave(_seats.Where(s => s.Guest != null).Select(s => s.Guest!.Seat));
+            _pendingRosterSave = !_store!.TrySave(MembersExcept(null));
             return;
         }
         _store?.KeepAlive(now);
@@ -120,7 +121,7 @@ internal sealed class MultiLobbyRoom
         {
             if (!LobbyCatalog.TryKey(request.Recovery, out var key)) return Results.NotFound();
             var proof = SHA256.HashData(key);
-            var original = _seats.Find(seat => seat.Guest is { } guest && IsReserved(seat, now) &&
+            var original = _seats.Find(seat => seat.Guest is { ProofExpired: false } guest && IsReserved(seat, now) &&
                 (_store == null || guest.Seat.Peer == request.PeerId) && RelaySeatStore.Matches(guest.Seat, proof));
             if (original == null) return _store == null ? Results.NotFound() : Results.StatusCode(410);
             if (!HostOnline(original) || Issue(original, key) is not { } refreshed)
@@ -163,15 +164,15 @@ internal sealed class MultiLobbyRoom
         catch (InvalidOperationException) { return null; }
     }
 
-    private IEnumerable<SavedRelaySeat> MembersExcept(Seat except) =>
-        _seats.Where(seat => seat != except && seat.Guest != null).Select(seat => seat.Guest!.Seat);
+    private IEnumerable<SavedRelaySeat> MembersExcept(Seat? except) =>
+        _seats.Where(seat => seat != except && seat.Guest is { ProofExpired: false }).Select(seat => seat.Guest!.Seat);
 
     private void ExpireProofs(DateTimeOffset now)
     {
         // A later save must not copy expired proofs back into a fresh record.
         if (_store?.IsExpired(now) != true) return;
         foreach (var seat in _seats)
-            if (seat.Guest != null) Revoke(seat);
+            if (seat.Guest != null) seat.Guest.ProofExpired = true;
         _pendingRosterSave = false;
     }
 

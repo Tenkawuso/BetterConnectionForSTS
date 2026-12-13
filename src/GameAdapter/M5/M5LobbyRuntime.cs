@@ -226,7 +226,7 @@ internal static class M5LobbyRuntime
                 // A checkpoint predates any later policy change or ticket rotation.
                 // Keep manual authorization for hosts without a matching ticket file.
                 var publishKey = fromCheckpoint ? M5LobbyInvitations.ReadPublishKey(endpoint) ?? route.PublishKey : route.PublishKey;
-                bool retryingAuthorization = false;
+                int authorizationFailures = 0;
                 while (!_stop.IsCancellationRequested && service.IsConnected)
                 {
                     bool inRun = ReferenceEquals(RunManager.Instance?.NetService, service);
@@ -259,10 +259,10 @@ internal static class M5LobbyRuntime
                                 inRun || fromCheckpoint, IsMulti ? _repairs.ToArray() : null,
                                 IsMulti && fromCheckpoint, inRun ? null : ascension?.Invoke()), CancellationToken.None);
                         id = room.Id;
-                        if (retryingAuthorization)
+                        if (authorizationFailures != 0)
                         {
                             M0LiveDiagnostics.WriteLine("M5.HostAuthorizationRestored");
-                            retryingAuthorization = false;
+                            authorizationFailures = 0;
                         }
                         if (_stop.IsCancellationRequested) break;
                         _repairs.Clear();
@@ -304,9 +304,16 @@ internal static class M5LobbyRuntime
                         }
                         // Established bridges must survive invitation rotation. SendAsync
                         // reloads the invitation on each heartbeat.
-                        if (!retryingAuthorization)
+                        if (authorizationFailures == 0)
                             M0LiveDiagnostics.WriteLine("M5.HostAuthorizationPending");
-                        retryingAuthorization = true;
+                        else if (authorizationFailures == 2)
+                            RecoveryBanner.ShowHostAuthorizationRequired();
+                        authorizationFailures++;
+                        var current = M5LobbyInvitations.ReadPublishKey(endpoint);
+                        if (current != null && !string.Equals(current, publishKey, StringComparison.OrdinalIgnoreCase))
+                            publishKey = current;
+                        else if (!string.IsNullOrEmpty(route.PublishKey))
+                            publishKey = route.PublishKey;
                     }
                     catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.PreconditionFailed)
                     {

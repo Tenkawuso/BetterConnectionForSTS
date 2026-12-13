@@ -253,6 +253,33 @@ class LobbyTest(unittest.TestCase):
         self.assertEqual([s['Peer'] for s in json.loads(record.read_bytes())], [82])
         self.assertEqual(request(address, join, proofs[82])['recovery'], proofs[82]['recovery'])
 
+    def test_expired_proof_preserves_live_transport(self):
+        _, address, udp = self.server()
+        mode = {**COMPAT, 'protocol': 'm5-c3'}
+        host = {**self.publisher(), **mode, 'capacity': 3, 'roster': []}
+        path = '/rooms/publish'
+        room = request(address, path, host)
+        hosts = {r['room']: self.peer(udp, wire_ticket(r)) for r in room['routes']}
+        self.assertTrue(request(address, path, host)['listed'])
+        join = f"/routes/{room['id']}/join"
+        guest = request(address, join, {**mode, 'peerId': 81})
+        ticket = wire_ticket(guest['route'])
+        sock = self.peer(udp, ticket)
+        request(address, path, {**host, 'players': 2, 'roster': [81]})
+        record = next((self.folder / 'private').glob('*.relay-seats'))
+        stale = time.time() - 8 * 86400
+        os.utime(record, (stale, stale))
+        proof = {**mode, 'peerId': 81, 'recovery': guest['recovery']}
+        for after_save in (False, True):
+            if after_save:
+                request(address, join, {**mode, 'peerId': 82})
+                self.assertEqual([s['Peer'] for s in json.loads(record.read_bytes())], [82])
+            with self.assertRaises(HTTPError) as expired:
+                request(address, join, proof)
+            self.assertEqual(expired.exception.code, 410)
+        sock.send(encode(ticket, 2, 10, b'still-connected'))
+        self.assertTrue(hosts[guest['route']['room']].recv(4096).find(b'still-connected') >= 0)
+
     def test_checkpoint_room_keeps_its_lease_when_seat_storage_fails(self):
         _, address, udp = self.server()
         mode = {**COMPAT, 'protocol': 'm5-c3'}
