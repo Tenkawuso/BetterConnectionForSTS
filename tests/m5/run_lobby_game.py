@@ -120,6 +120,8 @@ def main():
     parser.add_argument('--recovery-series', action='store_true', help='20 consecutive combat recovery trials on 8 seats')
     parser.add_argument('--continuous-seconds', type=int, help='Drive normal play until game over or this limit')
     parser.add_argument('--weak', choices=('light','heavy'), help='Apply M3 impairment during continuous play')
+    parser.add_argument('--input-interval', type=int, choices=range(1, 6),
+                        help='Optional seconds between alternating decisions in two-player continuous runs')
     parser.add_argument('--network-seed', type=int, default=20261205)
     parser.add_argument('--shop', choices=('normal', 'reconnect', 'busy'))
     parser.add_argument('--private', action='store_true', help='Import invitations and exercise pinned HTTPS')
@@ -143,6 +145,8 @@ def main():
             args.checkpoint or args.reverse_rejoin or args.verify_rtt or args.expect_unsupported_publish or
             args.uninterrupted or args.stall_first_host_route or args.restart_checkpoint_relay):
         parser.error('--continuous-seconds needs a separate positive-duration --private run')
+    if args.input_interval and (args.players != 2 or not args.continuous_seconds):
+        parser.error('--input-interval requires a two-player continuous run')
     if args.weak and (not args.continuous_seconds or args.players != (2 if args.weak == 'light' else 8)):
         parser.error('light requires 2 players; heavy requires 8; both require --continuous-seconds')
     profile = NetworkProfile(args.weak, args.network_seed) if args.weak else None
@@ -394,7 +398,7 @@ def main():
                 if args.recovery_series:
                     recovery_series(seats, tickets, initial_routes, report, folder, wait_for, pulse_until)
                 else:
-                    drive(seats, folder, report, args.continuous_seconds, profile)
+                    drive(seats, folder, report, args.continuous_seconds, profile, args.input_interval)
                     for seat in seats:
                         log = seat.log()
                         if 'HostPauseBarrier.Engaged' in log or 'Client.TransportDisconnected' in log:

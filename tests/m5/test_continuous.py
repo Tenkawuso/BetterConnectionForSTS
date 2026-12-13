@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from continuous import NetworkProfile, drive
+from recovery_series import verify_settlements
 
 
 class FakeSeat:
@@ -16,9 +17,12 @@ class FakeSeat:
         self.path.parent.mkdir(parents=True)
         self.path.touch()
         self.lines = iter(lines)
+        self.inputs = 0
 
     def send(self, command):
         if command == 'advance_step':
+            self.inputs += 1
+        if command == 'dump_run_progress':
             with self.path.open('ab') as stream:
                 stream.write(next(self.lines, b''))
 
@@ -33,6 +37,32 @@ class ContinuousTests(unittest.TestCase):
             drive(seats, folder, report, seconds, None)
             return report['continuousRun']
 
+    def test_paced_decisions_keep_both_seats_observed(self):
+        with tempfile.TemporaryDirectory() as root, patch('continuous.time.sleep'), \
+                patch('continuous.time.monotonic', side_effect=[n / 10 for n in range(2000)]):
+            folder = Path(root)
+            lines = [f'Run.Progress totalFloor={i}\n'.encode() for i in range(100)]
+            seats = [FakeSeat(folder, name, lines) for name in ('host', 'guest')]
+            report = {}
+            drive(seats, folder, report, 19, None, input_interval=5)
+            self.assertEqual([s.inputs for s in seats], [2, 2])
+            self.assertEqual(report['continuousRun']['inputAttempts'], 4)
+            self.assertEqual(len(report['continuousRun']['progress']), 2)
+            self.assertEqual(report['continuousRun']['outcome'], 'time-limit')
+
+    def test_terminal_overlay_at_pacing_cutoff(self):
+        with tempfile.TemporaryDirectory() as root, patch('continuous.time.sleep'), \
+                patch('continuous.time.monotonic', side_effect=[n / 10 for n in range(200)]):
+            folder = Path(root)
+            records = [b'Run.Progress totalFloor=1 overlay=NGameOverScreen gameOver=True\n',
+                       b'Run.GameOverReached victory=False node=End\n']
+            seats = [FakeSeat(folder, name, records) for name in ('host', 'guest')]
+            report = {}
+            drive(seats, folder, report, .5, None, input_interval=5)
+            self.assertEqual(report['continuousRun']['outcome'], 'defeat')
+            self.assertEqual(report['continuousRun']['nativeEndScreens'], 2)
+            self.assertEqual(seats[1].inputs, 1)
+
     def test_conflict_before_final_seat(self):
         with self.assertRaisesRegex(RuntimeError, 'outcomes differ'):
             self.run_fixture([b'Run.GameOverReached victory=True node=A\n'],
@@ -43,6 +73,17 @@ class ContinuousTests(unittest.TestCase):
         result = self.run_fixture([end], [end[:10], end[10:]])
         self.assertEqual(result['outcome'], 'defeat')
         self.assertEqual(result['nativeEndScreens'], 2)
+
+    def test_missing_run(self):
+        with self.assertRaisesRegex(RuntimeError, 'no active run'):
+            self.run_fixture([b'Run.Progress act=-1 totalFloor=-1\n'], [])
+
+    def test_delayed_extra_action(self):
+        log = 'PlayCardAction.Start actionId=1 \nPlayCardAction.Finish actionId=1 \n'
+        verify_settlements(log, {'1'}, 'guest')
+        for extra in (log, log.replace('=1', '=2')):
+            with self.assertRaisesRegex(RuntimeError, 'unexpected Start'):
+                verify_settlements(log + extra, {'1'}, 'guest')
 
     def test_incomplete_end(self):
         with self.assertRaisesRegex(RuntimeError, 'some seats'):

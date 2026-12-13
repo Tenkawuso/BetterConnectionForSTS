@@ -31,10 +31,12 @@ class NetworkProfile:
                     targetLoss=self.loss, dataPackets=self.count, dropped=self.lost)
 
 
-def drive(seats, folder: Path, report, seconds, profile):
+def drive(seats, folder: Path, report, seconds, profile, input_interval=0):
     start = time.monotonic()
     changed = dict.fromkeys(seats, start)
     longest = dict.fromkeys(seats, 0.)
+    next_input = start
+    cursor = 0
     current = {}
     observed = {}
     results = {}
@@ -46,11 +48,30 @@ def drive(seats, folder: Path, report, seconds, profile):
         profile.enabled = True
     status = report['continuousRun'] = {'outcome':'running', 'limitSeconds':seconds}
     try:
-        while time.monotonic()-start < seconds:
-            for seat in seats:
-                if seat not in results:
+        terminal = set()
+        end_deadline = None
+        while time.monotonic()-start < seconds or terminal:
+            active = [seat for seat in seats if seat not in results]
+            if terminal:
+                # DumpProgress sees the native overlay on every poll. AdvanceStep
+                # reads its victory flag without interacting with the screen.
+                if time.monotonic() > end_deadline:
+                    raise RuntimeError('incomplete native end screens')
+                for seat in terminal.difference(results):
                     seat.send('advance_step')
-                    seat.send('dump_run_progress')
+            elif input_interval:
+                # Alternate independent player decisions. Keep polling every seat
+                # at the usual frequency; game speed and networking never pause.
+                if time.monotonic() >= next_input:
+                    active[cursor % len(active)].send('advance_step')
+                    cursor += 1
+                    next_input += input_interval
+                    status.update(inputIntervalSeconds=input_interval, inputAttempts=cursor)
+            else:
+                for seat in active:
+                    seat.send('advance_step')
+            for seat in active:
+                seat.send('dump_run_progress')
             time.sleep(.8)
             for seat in seats:
                 if seat.process.poll() is not None:
@@ -66,11 +87,17 @@ def drive(seats, folder: Path, report, seconds, profile):
                     raise RuntimeError(f'{seat.folder.name} run interrupted; inspect its log')
                 progress = re.findall(r'Run\.Progress (.*)',chunk)
                 if progress:
+                    if seat not in results and any(re.search(r'\b(?:act|totalFloor)=-1\b', p) for p in progress):
+                        raise RuntimeError(f'no active run on {seat.folder.name}')
                     line = progress[-1]
                     observed[seat] = time.monotonic()
                     if line != current.get(seat):
                         changed[seat] = observed[seat]
                     current[seat] = line
+                    if 'overlay=NGameOverScreen ' in line:
+                        terminal.add(seat)
+                        if end_deadline is None:
+                            end_deadline = time.monotonic() + 15
                     peak = max(peak,int(re.search(r'totalFloor=(-?\d+)',line)[1]))
                 over = re.search(r'Run\.GameOverReached victory=(True|False) node=(\w+)',chunk)
                 if over:

@@ -1,5 +1,15 @@
 """An eight-player first-turn series. Each trial uses a native one-energy card."""
+from collections import Counter
 from datetime import datetime
+import re
+
+
+def verify_settlements(log, actions, seat):
+    expected = Counter(actions)
+    for event in ('Start', 'Finish'):
+        found = Counter(re.findall(rf'PlayCardAction\.{event} actionId=(\d+)\b', log))
+        if found != expected:
+            raise RuntimeError(f'unexpected {event} actions on {seat}')
 import json
 
 
@@ -55,11 +65,7 @@ def recovery_series(seats, tickets, routes, report, output, wait_for, pulse_unti
         (output/'trials.json').write_text(json.dumps(results,indent=2))
     # Catch late duplicates, even those arriving after another seat's trial began.
     for seat in seats:
-        log = seat.log()
-        for action in actions:
-            for event in ('Start','Finish'):
-                if log.count(f'PlayCardAction.{event} actionId={action} ') != 1:
-                    raise RuntimeError(f'invalid {event} count for {action} on {seat.folder.name}')
+        verify_settlements(seat.log(), actions, seat.folder.name)
     report['verifiedSettlements'] = len(actions)*len(seats)
     report['within15']=sum(r['within15'] for r in results)
     assert report['within15']>=19
