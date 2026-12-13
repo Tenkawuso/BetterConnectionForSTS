@@ -31,6 +31,7 @@ internal static class M5LobbyRuntime
     public static bool HasGuestRelay => _guestBridge != null && _guestService?.IsConnected == true;
     public static int? GuestRelayMilliseconds => HasGuestRelay ? _guestBridge?.RoundTripMilliseconds : null;
     private static HostPublication? _host;
+    internal static bool RetryingHostAuthorization => _host?.RetryingAuthorization == true;
     private sealed record GuestRoute(string Service, Guid Room, string Recovery, string? Fingerprint = null, string Protocol = LobbyProtocol.Version);
     private sealed record HostRoute(string Service, string PublishKey, string Key, string Name, string Run, string? Fingerprint = null, int Capacity = 2);
 
@@ -192,6 +193,8 @@ internal static class M5LobbyRuntime
         private readonly HashSet<Guid> _repairs = [];
         private bool IsMulti => route.Capacity > 2;
         private bool _listed = listed;
+        private int _authorizationFailures;
+        public bool RetryingAuthorization => _authorizationFailures >= 3 && !_stop.IsCancellationRequested && service.IsConnected;
         private string _savedRun = route.Run;
         public bool ToggleListed() => _listed = !_listed;
         public void StopBridge() => _bridges.Values.FirstOrDefault(bridge => bridge.Lease != null)?.Lease?.Dispose();
@@ -226,7 +229,6 @@ internal static class M5LobbyRuntime
                 // A checkpoint predates any later policy change or ticket rotation.
                 // Keep manual authorization for hosts without a matching ticket file.
                 var publishKey = fromCheckpoint ? M5LobbyInvitations.ReadPublishKey(endpoint) ?? route.PublishKey : route.PublishKey;
-                int authorizationFailures = 0;
                 while (!_stop.IsCancellationRequested && service.IsConnected)
                 {
                     bool inRun = ReferenceEquals(RunManager.Instance?.NetService, service);
@@ -259,10 +261,10 @@ internal static class M5LobbyRuntime
                                 inRun || fromCheckpoint, IsMulti ? _repairs.ToArray() : null,
                                 IsMulti && fromCheckpoint, inRun ? null : ascension?.Invoke()), CancellationToken.None);
                         id = room.Id;
-                        if (authorizationFailures != 0)
+                        if (_authorizationFailures != 0)
                         {
                             M0LiveDiagnostics.WriteLine("M5.HostAuthorizationRestored");
-                            authorizationFailures = 0;
+                            _authorizationFailures = 0;
                         }
                         if (_stop.IsCancellationRequested) break;
                         _repairs.Clear();
@@ -304,11 +306,10 @@ internal static class M5LobbyRuntime
                         }
                         // Established bridges must survive invitation rotation. SendAsync
                         // reloads the invitation on each heartbeat.
-                        if (authorizationFailures == 0)
+                        if (++_authorizationFailures == 1)
                             M0LiveDiagnostics.WriteLine("M5.HostAuthorizationPending");
-                        else if (authorizationFailures == 2)
-                            RecoveryBanner.ShowHostAuthorizationRequired();
-                        authorizationFailures++;
+                        else if (_authorizationFailures == 3)
+                            M0LiveDiagnostics.WriteLine("M5.HostAuthorizationRetryWarning");
                         var current = M5LobbyInvitations.ReadPublishKey(endpoint);
                         if (current != null && !string.Equals(current, publishKey, StringComparison.OrdinalIgnoreCase))
                             publishKey = current;
@@ -348,6 +349,7 @@ internal static class M5LobbyRuntime
             catch (Exception ex) { M0LiveDiagnostics.WriteLine($"M5.HostPublicationFailed error={ex.GetType().Name}"); }
             finally
             {
+                _authorizationFailures = 0;
                 foreach (var bridge in _bridges.Values) bridge.Dispose();
                 _bridges.Clear();
                 using (directory)

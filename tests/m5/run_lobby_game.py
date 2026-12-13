@@ -530,7 +530,7 @@ def main():
                     node.command('rotate-invites')
                     node.wait(r'^lobbyAccessRotated$')
                     wait_for('host retries while the invitation is stale',
-                             lambda: host.match(r'M5\.HostAuthorizationPending', offset))
+                             lambda: host.match(r'M5\.HostAuthorizationRetryWarning', offset))
                     fresh = export_invitation(binary, state, replacement, directory_port)
                     secrets_seen.append(fresh['accessKey'])
                     replacement.replace(valid)
