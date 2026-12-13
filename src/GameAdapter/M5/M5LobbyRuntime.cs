@@ -226,6 +226,7 @@ internal static class M5LobbyRuntime
                 // A checkpoint predates any later policy change or ticket rotation.
                 // Keep manual authorization for hosts without a matching ticket file.
                 var publishKey = fromCheckpoint ? M5LobbyInvitations.ReadPublishKey(endpoint) ?? route.PublishKey : route.PublishKey;
+                bool retryingAuthorization = false;
                 while (!_stop.IsCancellationRequested && service.IsConnected)
                 {
                     bool inRun = ReferenceEquals(RunManager.Instance?.NetService, service);
@@ -258,6 +259,11 @@ internal static class M5LobbyRuntime
                                 inRun || fromCheckpoint, IsMulti ? _repairs.ToArray() : null,
                                 IsMulti && fromCheckpoint, inRun ? null : ascension?.Invoke()), CancellationToken.None);
                         id = room.Id;
+                        if (retryingAuthorization)
+                        {
+                            M0LiveDiagnostics.WriteLine("M5.HostAuthorizationRestored");
+                            retryingAuthorization = false;
+                        }
                         if (_stop.IsCancellationRequested) break;
                         _repairs.Clear();
                         var routes = room.Routes ?? [room.Route];
@@ -283,8 +289,24 @@ internal static class M5LobbyRuntime
                     catch (HttpRequestException ex) when (fromCheckpoint &&
                         ex.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
                     {
-                        if (!_stop.IsCancellationRequested) RecoveryBanner.ShowHostAuthorizationRequired();
-                        break;
+                        if (_stop.IsCancellationRequested) break;
+                        if (id == Guid.Empty)
+                        {
+                            // A valid manual override can coexist with a stale ticket file.
+                            if (!string.IsNullOrEmpty(route.PublishKey) &&
+                                !string.Equals(publishKey, route.PublishKey, StringComparison.OrdinalIgnoreCase))
+                            {
+                                publishKey = route.PublishKey;
+                                continue;
+                            }
+                            RecoveryBanner.ShowHostAuthorizationRequired();
+                            break;
+                        }
+                        // Established bridges must survive invitation rotation. SendAsync
+                        // reloads the invitation on each heartbeat.
+                        if (!retryingAuthorization)
+                            M0LiveDiagnostics.WriteLine("M5.HostAuthorizationPending");
+                        retryingAuthorization = true;
                     }
                     catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.PreconditionFailed)
                     {

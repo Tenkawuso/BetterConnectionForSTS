@@ -132,6 +132,8 @@ def main():
     parser.add_argument('--expect-unsupported-publish', action='store_true', help='Check the response of an older two-seat directory')
     parser.add_argument('--checkpoint', choices=('primary', 'backup'))
     parser.add_argument('--restart-checkpoint-relay', action='store_true')
+    parser.add_argument('--stale-checkpoint-ticket', action='store_true',
+                        help='Install a stale ticket and rotate the invitation after checkpoint publication')
     parser.add_argument('--rotate-checkpoint-ticket', action='store_true',
                         help='Replace the isolated publisher ticket before checkpoint reopen')
     args = parser.parse_args()
@@ -161,7 +163,9 @@ def main():
         parser.error('--verify-rtt requires a private recovery run')
     if args.checkpoint and (args.uninterrupted or args.expect_unsupported_publish):
         parser.error('the selected fixture would skip the checkpoint')
-    if args.rotate_checkpoint_ticket and (not args.restart_checkpoint_relay or args.invited):
+    if args.rotate_checkpoint_ticket and args.stale_checkpoint_ticket:
+        parser.error('choose one checkpoint ticket scenario')
+    if (args.rotate_checkpoint_ticket or args.stale_checkpoint_ticket) and (not args.restart_checkpoint_relay or args.invited):
         parser.error('ticket rotation requires a checkpoint relay restart in authorized-host mode')
     if args.restart_checkpoint_relay and (not args.private or not args.checkpoint or args.players < 3):
         parser.error('node restart needs a private multi-seat checkpoint run')
@@ -515,12 +519,30 @@ def main():
                         assert updated.name == credential.name and updated.read_bytes() != credential.read_bytes()
                         shutil.copyfile(updated, credential)
                         report['publisherTicketChanged'] = True
+                    if args.stale_checkpoint_ticket:
+                        import secrets
+                        credential.write_text(secrets.token_hex(32), encoding='ascii')
+                        report['staleTicketInstalled'] = True
                     return replacement
+
+                def rotate_after_resume(node):
+                    offset = len(host.log())
+                    node.command('rotate-invites')
+                    node.wait(r'^lobbyAccessRotated$')
+                    wait_for('host retries while the invitation is stale',
+                             lambda: host.match(r'M5\.HostAuthorizationPending', offset))
+                    fresh = export_invitation(binary, state, replacement, directory_port)
+                    secrets_seen.append(fresh['accessKey'])
+                    replacement.replace(valid)
+                    wait_for('host heartbeat recovers without closing bridges',
+                             lambda: host.match(r'M5\.HostAuthorizationRestored', offset))
+                    report['restoredHostSurvivedInviteRotation'] = True
 
                 last_ports = {client: int(initial_routes[client][1]) for client in guests}
                 last_ports[guest] = new_port
                 relay = run_checkpoint(host, guests, tickets, last_ports, args.checkpoint, report, relay,
-                                       restart if args.restart_checkpoint_relay else None)
+                                       restart if args.restart_checkpoint_relay else None,
+                                       rotate_after_resume if args.stale_checkpoint_ticket else None)
             else:
                 report['matchingFirstBattleRewardDigest'] = fight_to_rewards(seats, offsets)
             report['relayTraffic'] = traffic(relay)
@@ -622,7 +644,7 @@ def traffic(relay, route=None):
     return dict(zip(('h2gPackets', 'h2gBytes', 'g2hPackets', 'g2hBytes'), map(int, counts.groups())))
 
 
-def run_checkpoint(host, guests, tickets, last_ports, mode, report, relay, restart):
+def run_checkpoint(host, guests, tickets, last_ports, mode, report, relay, restart, after_resume=None):
     checkpoint = host.data / 'runtime/host_checkpoint.json'
     host.send('save_checkpoint')
     wait_for('room entry checkpoint has a backup', checkpoint.with_suffix('.json.bak').exists)
@@ -684,6 +706,8 @@ def run_checkpoint(host, guests, tickets, last_ports, mode, report, relay, resta
         rf'Host\.CheckpointReloadOpened .*usedBackup={mode == "backup"}\b', resume_offset))
     wait_for('reopened host authenticates each new relay route', lambda:
              host.log()[resume_offset:].count('M5.HostRouteReady') >= len(guests))
+    if after_resume:
+        after_resume(relay)
     recovered = []
     for guest in reversed(guests):
         if guest is not first:
